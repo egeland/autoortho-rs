@@ -6,6 +6,7 @@
 //! `DdsPathParser`): a tile (row, col, maptype, zoom) materializes at
 //! `<pack>/textures/<row>_<col>_<maptype><zoom>.dds`.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -48,6 +49,25 @@ pub fn materialize_path(
     Ok(pack_root
         .join("textures")
         .join(dds_file_name(row, col, maptype, zoom)))
+}
+
+/// Atomically write tile bytes to `path`: temp file in the same directory,
+/// then rename over the target. X-Plane must never observe a half-written
+/// DDS (it reads files directly once materialized; there is no mount
+/// intercepting partial reads).
+pub fn write_tile_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent dir"))?;
+    std::fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad file name"))?;
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -115,5 +135,32 @@ mod tests {
             materialize_path(Path::new("/pack"), 1, 1, "BI/../evil", 16),
             Err(MaterializeError::InvalidMaptype)
         );
+    }
+
+    #[test]
+    fn write_tile_atomic_creates_dirs_and_file() {
+        let dir = std::env::temp_dir().join(format!("ao_mat_test_{}", std::process::id()));
+        let path = dir.join("textures").join("3232_2176_BI16.dds");
+        write_tile_atomic(&path, b"DDS bytes").expect("write ok");
+        assert_eq!(std::fs::read(&path).unwrap(), b"DDS bytes");
+        // No temp residue.
+        let residue: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp"))
+            .collect();
+        assert!(residue.is_empty(), "temp files left behind: {residue:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_tile_atomic_overwrites_existing() {
+        let dir = std::env::temp_dir().join(format!("ao_mat_test2_{}", std::process::id()));
+        let path = dir.join("tile.dds");
+        write_tile_atomic(&path, b"old").unwrap();
+        write_tile_atomic(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
