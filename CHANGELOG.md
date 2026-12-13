@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/egeland/autoortho-rs/compare/autoortho-v0.10.1...autoortho-v0.11.0) (2026-12-13)
+
+
+### Features
+
+* PROTOTYPE xplane plugin spike for FUSE-replacement feasibility (bead-svv) ([#517](https://github.com/egeland/autoortho-rs/issues/517)) ([9f089e1](https://github.com/egeland/autoortho-rs/commit/9f089e119ffe9489dd453d5104549462e4a85a21))
+
 ## [0.10.1](https://github.com/egeland/autoortho-rs/compare/autoortho-v0.10.0...autoortho-v0.10.1) (2026-12-13)
 
 
