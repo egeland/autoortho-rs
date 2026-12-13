@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod gate;
+
 // ---------------------------------------------------------------------------
 // Pure logic (unit-tested): probe state machine + C string copy.
 // ---------------------------------------------------------------------------
