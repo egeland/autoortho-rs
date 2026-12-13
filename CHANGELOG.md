@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/egeland/autoortho-rs/compare/autoortho-v0.10.0...autoortho-v0.10.1) (2026-12-13)
+
+
+### Documentation
+
+* backfill ADRs + benchmarks dir; ci: bump macOS runner to macos-15 ([#515](https://github.com/egeland/autoortho-rs/issues/515)) ([9cf9cdc](https://github.com/egeland/autoortho-rs/commit/9cf9cdcdb6248c8be08554f46679d4c147b26e86))
+
 ## [0.10.0](https://github.com/egeland/autoortho-rs/compare/autoortho-v0.9.4...autoortho-v0.10.0) (2026-12-13)
 
 
