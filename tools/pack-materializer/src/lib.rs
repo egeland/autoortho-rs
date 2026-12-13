@@ -15,6 +15,10 @@ pub enum MaterializeError {
     InvalidZoom,
     /// Maptype must not contain path separators.
     InvalidMaptype,
+    /// Tile source (cache/fallback/generate) failed.
+    Source(String),
+    /// Filesystem write failed.
+    Io(String),
 }
 
 impl std::fmt::Display for MaterializeError {
@@ -22,6 +26,8 @@ impl std::fmt::Display for MaterializeError {
         match self {
             MaterializeError::InvalidZoom => write!(f, "invalid zoom (must be <= 28)"),
             MaterializeError::InvalidMaptype => write!(f, "invalid maptype"),
+            MaterializeError::Source(e) => write!(f, "tile source failed: {e}"),
+            MaterializeError::Io(e) => write!(f, "write failed: {e}"),
         }
     }
 }
@@ -68,6 +74,54 @@ pub fn write_tile_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// Anything that can produce DDS bytes for a tile: the cache/fallback/
+/// generate pipeline (`TileResolution`) in production, fakes in tests.
+pub trait TileSource {
+    fn resolve_tile(
+        &self,
+        row: u32,
+        col: u32,
+        maptype: &str,
+        zoom: u32,
+    ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
+}
+
+/// Resolve a tile through `source` and materialize it at its real pack path.
+/// Path validation happens before resolution so bad requests never fetch.
+pub async fn materialize_tile<S: TileSource>(
+    source: &S,
+    pack_root: &Path,
+    row: u32,
+    col: u32,
+    maptype: &str,
+    zoom: u32,
+) -> Result<PathBuf, MaterializeError> {
+    // Validate first: bad requests must never trigger a provider fetch.
+    let path = materialize_path(pack_root, row, col, maptype, zoom)?;
+    let data = source
+        .resolve_tile(row, col, maptype, zoom)
+        .await
+        .map_err(MaterializeError::Source)?;
+    write_tile_atomic(&path, &data).map_err(|e| MaterializeError::Io(e.to_string()))?;
+    Ok(path)
+}
+
+/// Production tile source: the existing cache → fallback → generate pipeline.
+impl TileSource for autoortho_lib::tiles::tile_resolution::TileResolution {
+    async fn resolve_tile(
+        &self,
+        row: u32,
+        col: u32,
+        maptype: &str,
+        zoom: u32,
+    ) -> Result<Vec<u8>, String> {
+        self.resolve(row, col, maptype, zoom)
+            .await
+            .map(|t| t.data)
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -162,5 +216,87 @@ mod tests {
         write_tile_atomic(&path, b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct FakeSource {
+        bytes: Vec<u8>,
+        fail: bool,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<(u32, u32, String, u32)>>>,
+    }
+
+    impl FakeSource {
+        fn ok(bytes: &[u8]) -> Self {
+            Self {
+                bytes: bytes.to_vec(),
+                fail: false,
+                calls: Default::default(),
+            }
+        }
+        fn failing() -> Self {
+            Self {
+                bytes: vec![],
+                fail: true,
+                calls: Default::default(),
+            }
+        }
+    }
+
+    impl TileSource for FakeSource {
+        async fn resolve_tile(
+            &self,
+            row: u32,
+            col: u32,
+            maptype: &str,
+            zoom: u32,
+        ) -> Result<Vec<u8>, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((row, col, maptype.to_string(), zoom));
+            if self.fail {
+                Err("provider down".into())
+            } else {
+                Ok(self.bytes.clone())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn materialize_tile_resolves_and_writes_real_path() {
+        let dir = std::env::temp_dir().join(format!("ao_mat_test3_{}", std::process::id()));
+        let src = FakeSource::ok(b"DDS-CONTENT");
+        let p = materialize_tile(&src, Path::new(&dir), 3232, 2176, "BI", 16)
+            .await
+            .expect("materialize ok");
+        assert_eq!(
+            p,
+            dir.join("textures").join("3232_2176_BI16.dds"),
+            "must land at the pack's real path"
+        );
+        assert_eq!(std::fs::read(&p).unwrap(), b"DDS-CONTENT");
+        assert_eq!(src.calls.lock().unwrap().len(), 1, "exactly one resolve");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn materialize_tile_propagates_source_errors() {
+        let src = FakeSource::failing();
+        let err = materialize_tile(&src, Path::new("/nonexistent-root"), 1, 1, "BI", 16)
+            .await
+            .unwrap_err();
+        assert_eq!(err, MaterializeError::Source("provider down".into()));
+    }
+
+    #[tokio::test]
+    async fn materialize_tile_rejects_invalid_zoom_before_fetching() {
+        let src = FakeSource::ok(b"x");
+        let err = materialize_tile(&src, Path::new("/pack"), 1, 1, "BI", 99)
+            .await
+            .unwrap_err();
+        assert_eq!(err, MaterializeError::InvalidZoom);
+        assert!(
+            src.calls.lock().unwrap().is_empty(),
+            "must not fetch for invalid request"
+        );
     }
 }
