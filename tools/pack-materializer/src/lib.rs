@@ -124,6 +124,50 @@ impl TileSource for autoortho_lib::tiles::tile_resolution::TileResolution {
     }
 }
 
+/// Basic structural facts parsed from a DDS file header.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DdsInfo {
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: String,
+    pub linear_size: u32,
+}
+
+/// Validate raw DDS bytes: magic, required header fields, and a DX10-free
+/// four-character-code (our pipeline emits BC3/DXT5 4096×4096 tiles).
+/// Cheap structural check — not a full surface-format decoder.
+pub fn validate_dds(bytes: &[u8]) -> Result<DdsInfo, String> {
+    if bytes.len() < 128 {
+        return Err(format!("too short for DDS header: {} bytes", bytes.len()));
+    }
+    if &bytes[0..4] != b"DDS " {
+        return Err(format!(
+            "bad magic: {:?}",
+            String::from_utf8_lossy(&bytes[0..4])
+        ));
+    }
+    let u32le =
+        |off: usize| u32::from_le_bytes(bytes[off..off + 4].try_into().expect("4-byte slice"));
+    let height = u32le(12);
+    let width = u32le(16);
+    let linear_size = u32le(20);
+    let fourcc = String::from_utf8_lossy(&bytes[84..88])
+        .trim_end_matches('\0')
+        .to_string();
+    if width == 0 || height == 0 {
+        return Err(format!("degenerate dimensions {width}x{height}"));
+    }
+    if fourcc.is_empty() {
+        return Err("missing pixel format fourCC".to_string());
+    }
+    Ok(DdsInfo {
+        width,
+        height,
+        fourcc,
+        linear_size,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +342,50 @@ mod tests {
             src.calls.lock().unwrap().is_empty(),
             "must not fetch for invalid request"
         );
+    }
+
+    /// 128-byte DDS header: magic, dwSize, flags, h/w/linear, fourCC DXT5.
+    fn fake_dds_header(width: u32, height: u32, fourcc: &[u8; 4]) -> Vec<u8> {
+        let mut b = vec![0u8; 128];
+        b[0..4].copy_from_slice(b"DDS ");
+        b[4..8].copy_from_slice(&124u32.to_le_bytes()); // dwSize
+        b[12..16].copy_from_slice(&height.to_le_bytes());
+        b[16..20].copy_from_slice(&width.to_le_bytes());
+        b[20..24].copy_from_slice(&(width * height).to_le_bytes());
+        b[84..88].copy_from_slice(fourcc);
+        b.extend_from_slice(b"\x00\x01\x02\x03"); // some BC3 payload
+        b
+    }
+
+    #[test]
+    fn validate_dds_accepts_bc3_4096_tile() {
+        let dds = fake_dds_header(4096, 4096, b"DXT5");
+        let info = validate_dds(&dds).expect("valid DDS");
+        assert_eq!(info.width, 4096);
+        assert_eq!(info.height, 4096);
+        assert_eq!(info.fourcc, "DXT5");
+        assert_eq!(info.linear_size, 4096 * 4096);
+    }
+
+    #[test]
+    fn validate_dds_rejects_bad_magic() {
+        let mut dds = fake_dds_header(64, 64, b"DXT5");
+        dds[0..4].copy_from_slice(b"PNG\x89");
+        assert!(validate_dds(&dds).is_err());
+    }
+
+    #[test]
+    fn validate_dds_rejects_truncated_header() {
+        assert!(validate_dds(&vec![0u8; 64]).is_err());
+    }
+
+    #[test]
+    fn validate_dds_rejects_degenerate_dimensions() {
+        assert!(validate_dds(&fake_dds_header(0, 64, b"DXT5")).is_err());
+    }
+
+    #[test]
+    fn validate_dds_rejects_missing_fourcc() {
+        assert!(validate_dds(&fake_dds_header(64, 64, b"\0\0\0\0")).is_err());
     }
 }

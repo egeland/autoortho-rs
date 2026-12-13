@@ -11,6 +11,6 @@ path = "src/lib.rs"
 
 [dependencies]
 autoortho = { path = "../.." }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros"] }
