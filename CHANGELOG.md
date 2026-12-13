@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.10.0](https://github.com/egeland/autoortho-rs/compare/autoortho-v0.9.4...autoortho-v0.10.0) (2026-12-13)
+
+
+### Features
+
+* dashboard indicator for live X-Plane tile requests (bead-e64) ([#510](https://github.com/egeland/autoortho-rs/issues/510)) ([b4f1414](https://github.com/egeland/autoortho-rs/commit/b4f14143df089cb9d0f5f74a55db2e92c45a017d))
+* start X-Plane telemetry tracker in headless mount mode ([#509](https://github.com/egeland/autoortho-rs/issues/509)) ([6c62aa5](https://github.com/egeland/autoortho-rs/commit/6c62aa5865beef119fcc837a6e47f6c6a3c519c0))
+
+
+### Bug Fixes
+
+* clear cargo audit/dependabot vulnerabilities (37 -&gt; 0) ([#513](https://github.com/egeland/autoortho-rs/issues/513)) ([c418cda](https://github.com/egeland/autoortho-rs/commit/c418cdadf36049ae2cd21e2902729a511b9ff79f))
+* web UI dead on arrival in headless mount mode ([#511](https://github.com/egeland/autoortho-rs/issues/511)) ([cb73c99](https://github.com/egeland/autoortho-rs/commit/cb73c99e01d190f1bf68ac6bcb3976d05032c095))
+
+
+### Documentation
+
+* webui shutdown sender lifetime contract ([#512](https://github.com/egeland/autoortho-rs/issues/512)) ([27a3a00](https://github.com/egeland/autoortho-rs/commit/27a3a005cd6977bce9dd43fdbddbd012d78e3126))
+
+
+### Miscellaneous
+
+* add beads info to AGENTS.md ([#507](https://github.com/egeland/autoortho-rs/issues/507)) ([0f1a702](https://github.com/egeland/autoortho-rs/commit/0f1a702d1988362a84d214abce21c7c06bc7e6f0))
+
 ## [0.9.4](https://github.com/egeland/autoortho-rs/compare/autoortho-v0.9.3...autoortho-v0.9.4) (2026-06-27)
 
 
