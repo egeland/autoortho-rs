@@ -19,3 +19,9 @@ targets = [
 ]
 # Whether CI should trigger releases with dispatches instead of tag pushes
 dispatch-releases = true
+
+# GitHub retired the macos-14 image dist defaults to on 2026-11-02; release
+# run 49066639516 had the macOS arm64 leg cancelled with "configuration
+# 'macos-14-arm64-us-default' is not supported".
+[dist.github-custom-runners.aarch64-apple-darwin]
+runner = "macos-15"

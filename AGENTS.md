@@ -75,6 +75,7 @@ NOTE: local development happens on a MacOS machine, and some features for other 
 Run `cargo llvm-cov` before each commit, compare with baseline for test coverage. Coverage must at worst stay unchanged, but aim to increase coverage with each commit.
 
 1. **Commits**: Use Conventional commit format prefixes: (`fix:`, `feat:`, `chore:`)
+2. **Architecture Decisions**: an architectural decision or mount/runtime contract → write an ADR in `docs/adr/` (context → decision → consequences). A performance claim in docs or README → link a file in `docs/benchmarks/`.
 
 ## CI/CD Details
 

@@ -204,12 +204,18 @@ Rotation is configured via `log_rotation` in `config.toml`.
 
 ## Architecture Decisions
 
+Full records in [`docs/adr/`](docs/adr/); performance claims are backed by
+measurements in [`docs/benchmarks/`](docs/benchmarks/).
+
 1. **Async/Await**: Uses tokio throughout for non-blocking I/O
 2. **Trait-based Providers**: TileProvider trait allows swappable tile sources
 3. **parking_lot RwLock**: Better performance than std Mutex for concurrent reads
 4. **Single Tokio Runtime**: Shared runtime for all async components
 5. **Broadcast Channel**: WebSocket clients receive position updates via broadcast
-6. **Fallback Levels**: Cache → Downserve → Network → Solid for graceful degradation
+6. **Fallback Levels**: Cache → Blur → Network → Solid for graceful degradation
+7. **Dokan mount hardening**: 600 s mount timeout + junction recovery on restart (`docs/adr/dokan-mount-timeout.md`, `docs/adr/mount-junction-recovery.md`)
+8. **Partial tile retention**: throttled tiles serve what arrived; the healer backfills (`docs/adr/partial-tile-imagery-retention.md`)
+9. **Web UI shutdown contract**: the watch sender must outlive the server (`docs/adr/webui-shutdown-sender-contract.md`)
 
 ## Performance
 
