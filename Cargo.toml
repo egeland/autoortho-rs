@@ -71,8 +71,7 @@ uuid = { version = "1.23", features = ["v4", "serde"] }
 # JPEG/image
 image = "0.25"
 texpresso = { version = "2.0.2", features = ["rayon"] }
-zip = "8.5"
-sevenz-rust = "0.6"
+zip = "9"
 futures-lite = "2.6"
 
 # FUSE support - unifuse provides cross-platform async FUSE (fuse3 on Unix)
