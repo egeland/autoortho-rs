@@ -1,6 +1,6 @@
 [package]
 name = "xplane-plugin"
-version = "0.1.0"
+version = "0.11.0"
 edition = "2024"
 description = "PROTOTYPE spike (bead-svv): X-Plane plugin feasibility probe for replacing the FUSE/Dokan serving path. Throwaway - not for release."
 publish = false
