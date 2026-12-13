@@ -1,0 +1,13 @@
+[package]
+name = "pack-materializer"
+version = "0.1.0"
+edition = "2024"
+description = "PROTOTYPE (bead-ayx, phase 2): materialize real DDS tiles into installed AutoOrtho scenery packs, replacing the FUSE mount. See docs/adr/plugin-real-files-backend.md."
+publish = false
+
+[lib]
+name = "pack_materializer"
+path = "src/lib.rs"
+
+[dependencies]
+autoortho = { path = "../.." }
