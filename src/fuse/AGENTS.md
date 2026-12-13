@@ -33,10 +33,10 @@ FUSE/Dokan virtual filesystem that exposes DDS tile images to X-Plane. Parses ti
 - Platform-gated: `mount.rs` (Unix) vs `mount_win.rs` (Windows)
 - Windows mounts must call `prepare_mount_dir()` before mounting: a killed
   process leaves a dangling Dokan mount-point junction that blocks restart
-  (`AlreadyExists`)
+  (`AlreadyExists`) — `docs/adr/mount-junction-recovery.md`
 - Dokan `MountOptions.timeout` must stay well above worst-case tile
   generation time (default 15 s aborts reads with "Insufficient system
-  resources" and may unmount the device)
+  resources" and may unmount the device) — `docs/adr/dokan-mount-timeout.md`
 
 ## Verification
 
