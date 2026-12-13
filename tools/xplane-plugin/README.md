@@ -1,11 +1,14 @@
-# ao_spike — PROTOTYPE X-Plane plugin spike
+# ao_spike — PROTOTYPE X-Plane plugin (spike → gate plugin seed)
 
-> **PROTOTYPE (bead-svv) — throwaway code.** This crate answers one question:
-> can a Rust X-Plane plugin replace the FUSE/Dokan serving path for
-> autoortho-rs? It is not a product feature. Delete it once the verdict is
-> written into the design doc.
+> **PROTOTYPE.** Started as the bead-svv spike (can a Rust X-Plane plugin
+> replace the FUSE/Dokan serving path? — verdict: yes, see
+> `docs/adr/plugin-real-files-backend.md`, bead-svv closed). Per that ADR the
+> crate graduates into the phase-3 gate plugin instead of being deleted.
+> `src/gate.rs` is the bead-pn3 gate state machine + UDP reply codec
+> (pure logic, unit-tested); the probe machinery below remains as the
+> loaded-plugin harness until the gate host FFI layer replaces it.
 
-## What it proves
+## What the spike proved
 
 1. **Load**: a Rust `cdylib` renamed to `.xpl` loads in X-Plane 12 and logs
    into `Log.txt` (`ao_spike: ...` lines, via `XPLMDebugString`).

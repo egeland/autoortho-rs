@@ -1,12 +1,13 @@
-//! PROTOTYPE spike plugin (bead-svv) — throwaway code answering one question:
-//! can a Rust X-Plane plugin replace the FUSE/Dokan serving path?
+//! PROTOTYPE X-Plane plugin (bead-svv spike, graduating per
+//! docs/adr/plugin-real-files-backend.md): the spike answered its question
+//! (cdylib loads, PLANE_LOADED received, file writes + XPLMReloadScenery
+//! work); it now seeds the phase-3 gate plugin.
 //!
-//! It proves: (1) a Rust cdylib loads as an X-Plane 12 plugin, (2) it receives
-//! `XPLM_MSG_PLANE_LOADED`, (3) it can write a probe file under the X-Plane
-//! folder and run `XPLMReloadScenery` without crashing X-Plane.
+//! `src/gate.rs` is the bead-pn3 gate state machine + UDP codec (pure logic);
+//! the probe machinery below stays as the loaded-plugin harness until the
+//! gate host FFI layer replaces it.
 //!
-//! Install/protocol: see README.md. Delete this crate once bead-svv's verdict
-//! is written.
+//! Install/protocol: see README.md.
 
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::path::PathBuf;
