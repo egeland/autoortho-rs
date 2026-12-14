@@ -8,7 +8,7 @@
 //! so plugin and daemon cannot drift apart.
 
 /// One action per event, executed by the host on X-Plane's main thread.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum GateAction {
     None,
     /// Send a readiness query to the daemon (host does the UDP send).
@@ -350,5 +350,316 @@ mod tests {
             None,
             "ready flag is 0|1 only"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GateHost: the host-side glue — owns the UDP socket, executes SendQuery,
+// drains daemon replies, and drives the state machine with wall-clock ms.
+// Pure Rust (std::net), unit-tested on localhost without X-Plane.
+// ---------------------------------------------------------------------------
+
+use std::net::{SocketAddr, UdpSocket};
+
+pub struct GateHost {
+    gate: Gate,
+    socket: UdpSocket,
+    daemon: SocketAddr,
+    /// Throttle for progress logging decisions made by the caller.
+    last_progress_ms: Option<u64>,
+}
+
+impl GateHost {
+    /// Bind an ephemeral local port targeting the streamer daemon.
+    pub fn new(daemon: SocketAddr, config: GateConfig) -> std::io::Result<Self> {
+        let socket = UdpSocket::bind("0.0.0.0:0")?;
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            gate: Gate::new(config),
+            socket,
+            daemon,
+            last_progress_ms: None,
+        })
+    }
+
+    pub fn state(&self) -> GateState {
+        self.gate.state()
+    }
+
+    fn send_query(&mut self) {
+        if let Err(e) = self.socket.send_to(QUERY_PACKET, self.daemon) {
+            // Transient send errors are equivalent to silence: the state
+            // machine's fail-safe handles them via the query deadline.
+            eprintln!("ao_spike: gate query send failed: {e}");
+        }
+    }
+
+    /// `XPLM_MSG_PLANE_LOADED`: arm the gate and send the first query.
+    pub fn on_plane_loaded(&mut self) -> GateAction {
+        self.arm_at(now_ms())
+    }
+
+    /// Like [`on_plane_loaded`](Self::on_plane_loaded) with an injectable clock (tests).
+    pub fn arm_at(&mut self, now_ms: u64) -> GateAction {
+        let action = self.gate.on_plane_loaded(now_ms);
+        if action == GateAction::SendQuery {
+            self.send_query();
+        }
+        action
+    }
+
+    /// Drain any pending daemon replies (non-blocking), then drive deadlines.
+    /// Returns the most significant action to surface this tick.
+    pub fn tick(&mut self) -> GateAction {
+        self.tick_at(now_ms())
+    }
+
+    /// Like [`tick`](Self::tick) with an injectable clock (tests).
+    pub fn tick_at(&mut self, now_ms: u64) -> GateAction {
+        let mut surfaced = GateAction::None;
+        // Drain replies first: a reply arriving before the deadline wins.
+        let mut buf = [0u8; 64];
+        loop {
+            match self.socket.recv_from(&mut buf) {
+                Ok((n, _peer)) => {
+                    if let Some(reply) = parse_reply(&buf[..n]) {
+                        let action = self.gate.on_reply(now_ms, reply);
+                        if rank(action) > rank(surfaced) {
+                            surfaced = action;
+                        }
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => break,
+            }
+        }
+        let action = self.gate.tick(now_ms);
+        if action == GateAction::SendQuery {
+            self.send_query();
+        }
+        if rank(action) > rank(surfaced) {
+            surfaced = action;
+        }
+        surfaced
+    }
+
+    /// Should the caller log a ShowProgress action now? (First call logs,
+    /// then at most one line per 2 s.)
+    pub fn should_log_progress(&mut self, now_ms: u64) -> bool {
+        let due = match self.last_progress_ms {
+            None => true,
+            Some(t) => now_ms.saturating_sub(t) >= 2000,
+        };
+        if due {
+            self.last_progress_ms = Some(now_ms);
+        }
+        due
+    }
+}
+
+fn rank(a: GateAction) -> u8 {
+    match a {
+        GateAction::None => 0,
+        GateAction::ShowProgress { .. } => 1,
+        GateAction::SendQuery => 2,
+        GateAction::Release => 3,
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Poll `f` until it yields Some or `ms` elapse (UDP datagrams on
+    /// localhost are async; tests must not assume instant delivery).
+    fn wait_for<T>(mut f: impl FnMut() -> Option<T>, ms: u64) -> T {
+        let deadline = std::time::Instant::now() + Duration::from_millis(ms);
+        loop {
+            if let Some(v) = f() {
+                return v;
+            }
+            if std::time::Instant::now() > deadline {
+                panic!("condition not met within {ms}ms");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Fake daemon: bound socket we can recv on and reply from.
+    struct FakeDaemon {
+        socket: UdpSocket,
+        peer: Option<SocketAddr>,
+    }
+
+    impl FakeDaemon {
+        fn new() -> std::io::Result<Self> {
+            let socket = UdpSocket::bind("127.0.0.1:0")?;
+            socket.set_nonblocking(true)?;
+            Ok(Self { socket, peer: None })
+        }
+
+        fn addr(&self) -> SocketAddr {
+            self.socket.local_addr().unwrap()
+        }
+
+        fn recv_query(&mut self) -> Option<Vec<u8>> {
+            let mut buf = [0u8; 64];
+            match self.socket.recv_from(&mut buf) {
+                Ok((n, peer)) => {
+                    self.peer = Some(peer);
+                    Some(buf[..n].to_vec())
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+                Err(_) => None,
+            }
+        }
+
+        fn reply(&self, line: &[u8]) {
+            if let Some(peer) = self.peer {
+                let _ = self.socket.send_to(line, peer);
+            }
+        }
+    }
+
+    #[test]
+    fn host_sends_query_and_releases_on_ready() {
+        let mut daemon = FakeDaemon::new().expect("daemon bind");
+        let mut host = GateHost::new(daemon.addr(), GateConfig::default()).expect("host bind");
+
+        assert_eq!(host.arm_at(0), GateAction::SendQuery);
+        let query = wait_for(|| daemon.recv_query(), 1000);
+        assert_eq!(query.as_slice(), &QUERY_PACKET[..]);
+
+        daemon.reply(b"AOR1 1 10 10\n");
+        let action = wait_for(
+            || match host.tick() {
+                GateAction::None => None,
+                a => Some(a),
+            },
+            1000,
+        );
+        assert_eq!(action, GateAction::Release);
+        assert_eq!(host.state(), GateState::Released);
+    }
+
+    #[test]
+    fn host_holds_and_repolls_until_hold_budget() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let daemon = FakeDaemon::new().expect("daemon bind");
+        let cfg = GateConfig {
+            poll_ms: 100,
+            query_timeout_ms: 100,
+            hold_timeout_ms: 1_000,
+        };
+        let mut host = GateHost::new(daemon.addr(), cfg).expect("host");
+        let daemon_addr = daemon.addr();
+
+        // Auto-responder thread: every query gets an immediate not-ready
+        // reply, so the host only releases when the hold budget expires.
+        let stop = Arc::new(AtomicBool::new(false));
+        let resp_sock = daemon.socket.try_clone().expect("clone");
+        let stop2 = stop.clone();
+        let responder = std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            while !stop2.load(Ordering::Relaxed) {
+                match resp_sock.recv_from(&mut buf) {
+                    Ok((n, peer)) if &buf[..n] == &QUERY_PACKET[..] => {
+                        let _ = resp_sock.send_to(b"AOR1 0 1 99\n", peer);
+                    }
+                    Ok(_) => {}
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        host.arm_at(0);
+        let mut now = 0u64;
+        let mut progress_seen = 0;
+        let released = loop {
+            // 10 ms steps: the responder replies in ~1-2 ms real time, so
+            // each deadline check happens long after the reply landed.
+            // Sleep for real: virtual-time-only loops finish in microseconds
+            // and outrun the UDP round trip.
+            std::thread::sleep(Duration::from_millis(2));
+            now += 10;
+            match host.tick_at(now) {
+                GateAction::ShowProgress { done, total } => {
+                    assert_eq!((done, total), (1, 99));
+                    progress_seen += 1;
+                }
+                GateAction::Release => break now,
+                GateAction::None | GateAction::SendQuery => {}
+                other => panic!("unexpected action {other:?} at t={now}"),
+            }
+            assert!(now < 5_000, "never released");
+        };
+        stop.store(true, Ordering::Relaxed);
+        let _ = responder.join();
+        assert_eq!(released, 1_000, "release coincides with the hold budget");
+        assert!(
+            progress_seen > 0,
+            "progress was surfaced ({progress_seen} ticks)"
+        );
+        assert_eq!(host.state(), GateState::Released);
+        assert_ne!(daemon_addr.port(), 0);
+    }
+
+    #[test]
+    fn host_fails_safe_when_daemon_silent() {
+        // Bound but never replies.
+        let daemon = FakeDaemon::new().expect("daemon bind");
+        let cfg = GateConfig {
+            poll_ms: 100,
+            query_timeout_ms: 200,
+            hold_timeout_ms: 60_000,
+        };
+        let mut host = GateHost::new(daemon.addr(), cfg).expect("host");
+        host.arm_at(0);
+        assert_eq!(host.tick_at(100), GateAction::None);
+        assert_eq!(host.tick_at(199), GateAction::None);
+        assert_eq!(host.tick_at(200), GateAction::Release, "silence releases");
+        assert_eq!(host.state(), GateState::Released);
+    }
+
+    #[test]
+    fn host_throttles_progress_logging() {
+        let daemon = FakeDaemon::new().expect("daemon bind");
+        let mut host = GateHost::new(daemon.addr(), GateConfig::default()).expect("host");
+        assert!(
+            host.should_log_progress(0),
+            "first progress logs immediately"
+        );
+        assert!(!host.should_log_progress(1000), "within 2s window");
+        assert!(host.should_log_progress(2000));
+    }
+
+    #[test]
+    fn garbage_replies_are_treated_as_silence() {
+        let mut daemon = FakeDaemon::new().expect("daemon bind");
+        let cfg = GateConfig {
+            poll_ms: 100,
+            query_timeout_ms: 300,
+            hold_timeout_ms: 60_000,
+        };
+        let mut host = GateHost::new(daemon.addr(), cfg).expect("host");
+        host.arm_at(0);
+        wait_for(|| daemon.recv_query(), 1000);
+        daemon.reply(b"HTTP/1.1 200 OK\n");
+        // Garbage ignored; silence deadline eventually releases.
+        assert_eq!(host.tick_at(100), GateAction::None);
+        assert_eq!(host.tick_at(400), GateAction::Release);
     }
 }

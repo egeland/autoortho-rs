@@ -15,6 +15,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod gate;
+use gate::{GateAction, GateConfig, GateHost};
 
 // ---------------------------------------------------------------------------
 // Pure logic (unit-tested): probe state machine + C string copy.
@@ -144,6 +145,39 @@ fn log(msg: &str) {
 // ---------------------------------------------------------------------------
 
 static SPIKE: Mutex<Option<Spike>> = Mutex::new(None);
+static GATE: Mutex<Option<GateHost>> = Mutex::new(None);
+
+/// Default streamer daemon address; overridden via `AO_GATE_ADDR`.
+const DEFAULT_GATE_ADDR: &str = "127.0.0.1:4390";
+
+fn gate() -> MutexGuard<'static, Option<GateHost>> {
+    match GATE.lock() {
+        Ok(g) => g,
+        // A prior panic while holding the lock must not unwind into
+        // X-Plane: drop the host (fail-safe releases on next flight).
+        Err(p) => p.into_inner(),
+    }
+}
+
+/// Log a gate action (throttled for progress).
+fn log_gate_action(action: GateAction, now_ms: u64) {
+    match action {
+        GateAction::None => {}
+        GateAction::SendQuery => log("gate: readiness query sent"),
+        GateAction::ShowProgress { done, total } => {
+            let log_it = match gate().as_mut() {
+                Some(h) => h.should_log_progress(now_ms),
+                None => false,
+            };
+            if log_it {
+                log(&format!("gate: holding flight load — tiles {done}/{total}"));
+            }
+        }
+        GateAction::Release => {
+            log("gate: released — ground imagery ready (or fail-safe budget spent)")
+        }
+    }
+}
 
 fn spike() -> MutexGuard<'static, Option<Spike>> {
     match SPIKE.lock() {
@@ -165,6 +199,11 @@ extern "C" fn flight_loop(
     _counter: c_int,
     _refcon: *mut c_void,
 ) -> f32 {
+    // Gate: drain replies + drive deadlines every frame.
+    if let Some(host) = gate().as_mut() {
+        let action = host.tick();
+        log_gate_action(action, now_ms());
+    }
     let action = spike().as_mut().map(Spike::tick).unwrap_or(Action::None);
     match action {
         Action::None => {}
@@ -216,12 +255,44 @@ pub unsafe extern "C" fn XPluginStart(
     1
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Arm the gate host if enabled (AO_GATE_DISABLE=1 turns it off).
+fn start_gate() {
+    if std::env::var("AO_GATE_DISABLE")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+    {
+        log("gate disabled via AO_GATE_DISABLE");
+        return;
+    }
+    let addr = std::env::var("AO_GATE_ADDR").unwrap_or_else(|_| DEFAULT_GATE_ADDR.to_string());
+    match addr.parse::<std::net::SocketAddr>() {
+        Ok(a) => match GateHost::new(a, GateConfig::default()) {
+            Ok(host) => {
+                log(&format!("gate armed: streamer daemon at {a}"));
+                *gate() = Some(host);
+            }
+            Err(e) => log(&format!("gate socket bind FAILED ({e}) — gate inactive")),
+        },
+        Err(e) => log(&format!(
+            "AO_GATE_ADDR '{addr}' invalid ({e}) — gate inactive"
+        )),
+    }
+}
+
 /// # Safety
 /// Called by X-Plane once, last.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn XPluginStop() {
     unsafe { ffi::XPLMUnregisterFlightLoopCallback(flight_loop, std::ptr::null_mut()) };
     *spike() = None;
+    *gate() = None;
     log("PROTOTYPE spike plugin stopped");
 }
 
@@ -235,6 +306,7 @@ pub unsafe extern "C" fn XPluginEnable() -> c_int {
         None => log("AO_SPIKE_SCENERY not set - probe disabled, plugin is passive"),
     }
     *spike() = Some(Spike::new(dir));
+    start_gate();
     unsafe { ffi::XPLMRegisterFlightLoopCallback(flight_loop, -1.0, std::ptr::null_mut()) };
     1
 }
@@ -244,6 +316,7 @@ pub unsafe extern "C" fn XPluginEnable() -> c_int {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn XPluginDisable() {
     unsafe { ffi::XPLMUnregisterFlightLoopCallback(flight_loop, std::ptr::null_mut()) };
+    *gate() = None;
     log("PROTOTYPE spike plugin disabled");
 }
 
@@ -253,9 +326,13 @@ pub unsafe extern "C" fn XPluginDisable() {
 pub unsafe extern "C" fn XPluginReceiveMessage(from: c_int, msg: c_int, param: *mut c_void) {
     if msg == ffi::XPLM_MSG_PLANE_LOADED && param.is_null() {
         log(&format!(
-            "message 102 (XPLM_MSG_PLANE_LOADED) from {from}: spike armed"
+            "message 102 (XPLM_MSG_PLANE_LOADED) from {from}: spike armed, gate queried"
         ));
         spike().as_mut().map(Spike::on_plane_loaded);
+        if let Some(host) = gate().as_mut() {
+            let action = host.on_plane_loaded();
+            log_gate_action(action, now_ms());
+        }
     } else {
         log(&format!("message {msg} from {from}"));
     }
