@@ -2,7 +2,6 @@
 // Copyright (c) 2026 the AutoOrtho contributors
 
 use crate::pipeline::dds;
-use regex::Regex;
 use thiserror::Error;
 
 pub mod filesystem;
@@ -37,41 +36,16 @@ impl From<crate::tiles::tile_generator::TileGeneratorError> for FuseError {
     }
 }
 
-/// DDS virtual file path parser.
-///
-/// Parses X-Plane tile paths like `/textures/3232_2176_BI16.dds`
-/// into (row, col, maptype, zoom) tuples.
-pub struct DdsPathParser {
-    regex: Regex,
-}
+// DDS path contract moved to `tiles::dds_path` so it survives fuse deletion
+// (docs/adr/plugin-real-files-backend.md phase 5). Re-exported for compat.
+pub use crate::tiles::dds_path::{DdsPathError, DdsPathParser};
 
-impl Default for DdsPathParser {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl DdsPathParser {
-    pub fn new() -> Self {
-        let regex = Regex::new(r".*/(\d+)[-_](\d+)[-_](\S*)(\d{2})\.dds")
-            .expect("DDS path regex is a valid constant pattern");
-        Self { regex }
-    }
-
-    /// Parse DDS path into (row, col, maptype, zoom)
-    pub fn parse(&self, path: &str) -> Result<(u32, u32, String, u32), FuseError> {
-        let caps = self.regex.captures(path).ok_or(FuseError::ParseFailed)?;
-
-        let row = caps[1].parse::<u32>().map_err(|_| FuseError::ParseFailed)?;
-        let col = caps[2].parse::<u32>().map_err(|_| FuseError::ParseFailed)?;
-        let maptype = caps[3].trim_end_matches('_').to_string();
-        let zoom = caps[4].parse::<u32>().map_err(|_| FuseError::ParseFailed)?;
-
-        if zoom > 28 {
-            return Err(FuseError::InvalidPath);
+impl From<DdsPathError> for FuseError {
+    fn from(e: DdsPathError) -> Self {
+        match e {
+            DdsPathError::ParseFailed => FuseError::ParseFailed,
+            DdsPathError::InvalidPath => FuseError::InvalidPath,
         }
-
-        Ok((row, col, maptype, zoom))
     }
 }
 
@@ -94,12 +68,6 @@ pub const MARKER_FILE: &str = "AOISWORKING";
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_dds_path_parser_creation() {
-        let parser = DdsPathParser::new();
-        assert!(parser.regex.is_match("/0_0_GO2_12.dds"));
-    }
 
     #[test]
     fn test_dds_path_parse_valid() {

@@ -90,3 +90,27 @@ inside installed scenery packs** before X-Plane reads them.
   the `fuse` feature flag retires in Phase 5.
 - `tools/xplane-plugin` spike crate graduates into the Phase 3 gate plugin,
   then stays as the in-sim component.
+
+## Phase 2 Evidence (2026-12-13, bead-ayx)
+
+- **Path contract vs real packs (ao-pc survey)**: python-AutoOrtho region
+  packs (`z_ao_na` etc.) carry `terrain/<row>_<col>_BI<zoom>.ter` files whose
+  `BASE_TEX_NOWRAP` line references `../textures/<row>_<col>_BI<zoom>.dds` —
+  byte-identical to the materializer's output format
+  (`scenery::materialize::dds_file_name`, roundtrip-locked to
+  `tiles::dds_path::DdsPathParser`). `ZL*.png` files in real packs are
+  python-AutoOrtho streaming sources; X-Plane reads the DDS. Aerosoft-style
+  packs (`Orthophoto/*.pol`) are out of scope.
+- **Live pipeline proof (macOS, real network)**: lat -33.86 lon 151.21
+  zoom 16 → `39325_60294_BI16.dds`, 22,369,776 bytes, 4096×4096 DXT5
+  validated via header check, written through production `TileResolution`
+  (arcgis) + atomic rename. Uncached single tile took 149 s (arcgis
+  soft-throttle + 256-chunk assembly; ~4 s/tile observed warm on ao-pc,
+  bead-br5).
+- **Graduation**: materializer core now lives in `src/scenery/materialize.rs`
+  (path fns, atomic write, `TileSource` trait, `production_source`,
+  `pack_tiles`/`parse_ter_name` enumeration, `prepare_region` with
+  resume + per-tile failure tolerance). CLI: `autoortho prepare --pack
+  <root> --lat --lon [--radius_km] [--provider]`. The
+  `tools/pack-materializer` prototype crate was deleted; its tests moved
+  with the code.

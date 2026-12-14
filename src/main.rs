@@ -12,7 +12,7 @@ use autoortho_lib::tiles::provider::ProviderFactory;
 use autoortho_lib::tiles::route_prefetch::RoutePrefetchEngine;
 use clap::{Parser, Subcommand};
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
@@ -97,6 +97,26 @@ enum Commands {
     },
     /// Run the server (default if no subcommand given)
     Run,
+    /// Pre-flight: materialize real DDS tiles into an installed pack so
+    /// X-Plane loads scenery from real files with no mount running
+    /// (plugin-gated backend, docs/adr/plugin-real-files-backend.md).
+    Prepare {
+        /// Path to an installed scenery pack root (contains terrain/)
+        #[arg(long)]
+        pack: PathBuf,
+        /// Center latitude of the flight area (degrees)
+        #[arg(long)]
+        lat: f64,
+        /// Center longitude of the flight area (degrees)
+        #[arg(long)]
+        lon: f64,
+        /// Radius of the flight area in kilometers
+        #[arg(long, default_value_t = 50.0)]
+        radius_km: f64,
+        /// Tile provider name (e.g. ARC, BI, GOOGLE)
+        #[arg(long, default_value = "ARC")]
+        provider: String,
+    },
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -138,6 +158,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             let mount = mountpoint.unwrap_or(config_mount_dir);
             let rt = tokio::runtime::Runtime::new()?;
             return rt.block_on(run_with_mount(&mount));
+        }
+        Commands::Prepare {
+            pack,
+            lat,
+            lon,
+            radius_km,
+            provider,
+        } => {
+            let rt = tokio::runtime::Runtime::new()?;
+            return rt.block_on(run_prepare(&pack, lat, lon, radius_km, &provider));
         }
         Commands::Run => {
             info!("No subcommand provided, launching GUI mode by default.");
@@ -530,5 +560,120 @@ async fn run_with_mount(mountpoint: &str) -> Result<(), Box<dyn Error>> {
     .map_err(|e| format!("FUSE mount error: {}", e))?;
 
     info!("FUSE unmounted. Shutting down.");
+    Ok(())
+}
+
+/// Pre-flight materialization: fill a pack's `textures/` with real DDS for
+/// a flight area so X-Plane reads real files with no mount running.
+async fn run_prepare(
+    pack: &Path,
+    lat: f64,
+    lon: f64,
+    radius_km: f64,
+    provider: &str,
+) -> Result<(), Box<dyn Error>> {
+    use autoortho_lib::scenery::materialize::{
+        LatLonBox, PackTile, pack_tiles, prepare_region, production_source, validate_dds,
+    };
+
+    if radius_km <= 0.0 {
+        return Err("radius_km must be positive".into());
+    }
+    let tiles: Vec<PackTile> = pack_tiles(pack)?;
+    if tiles.is_empty() {
+        return Err(format!(
+            "no terrain/*.ter tiles found in {} — is this an installed AutoOrtho pack?",
+            pack.display()
+        )
+        .into());
+    }
+
+    // Bounding box around (lat, lon) with the requested radius.
+    let dlat = radius_km / 111.32;
+    let dlon = radius_km / (111.32 * lat.to_radians().cos().max(0.01));
+    let bbox: LatLonBox = (lat - dlat, lon - dlon, lat + dlat, lon + dlon);
+
+    let selected = tiles
+        .iter()
+        .filter(|t| {
+            use autoortho_lib::scenery::materialize::tile_overlaps_box;
+            tile_overlaps_box(t, &bbox)
+        })
+        .count();
+    println!(
+        "Preparing {} of {} pack tiles within {} km of ({:.4}, {:.4}) via provider {provider}...",
+        selected,
+        tiles.len(),
+        radius_km,
+        lat,
+        lon
+    );
+    if selected == 0 {
+        println!("No pack tiles overlap the area — nothing to do.");
+        return Ok(());
+    }
+
+    let source = production_source(provider)?;
+    let started = std::time::Instant::now();
+    let mut last_report = 0usize;
+    let summary = prepare_region(&source, pack, &tiles, &bbox, |tick| {
+        if tick.done % 25 == 0 || tick.done == tick.total {
+            println!("  {}/{} tiles done", tick.done, tick.total);
+            last_report = tick.done;
+        }
+        let _ = last_report;
+    })
+    .await;
+
+    println!(
+        "Done in {:.0?}: {} materialized, {} skipped (already present), {} failed (of {} total)",
+        started.elapsed(),
+        summary.materialized,
+        summary.skipped_existing,
+        summary.failed.len(),
+        summary.total
+    );
+    for (tile, err) in summary.failed.iter().take(5) {
+        println!(
+            "  FAILED {}_{}_BI{}: {}",
+            tile.row, tile.col, tile.zoom, err
+        );
+    }
+    if summary.failed.len() > 5 {
+        println!("  ... and {} more failures", summary.failed.len() - 5);
+    }
+
+    // Self-check: validate the first materialized DDS header.
+    use autoortho_lib::scenery::materialize::{materialize_path, tile_overlaps_box};
+    let first_materialized = if summary.failed.is_empty() {
+        tiles.iter().find(|t| {
+            tile_overlaps_box(t, &bbox)
+                && materialize_path(pack, t.row, t.col, "BI", t.zoom)
+                    .map(|p| p.exists())
+                    .unwrap_or(false)
+        })
+    } else {
+        None
+    };
+    if let Some(t) = first_materialized {
+        let p = autoortho_lib::scenery::materialize::materialize_path(
+            pack, t.row, t.col, "BI", t.zoom,
+        )?;
+        let bytes = std::fs::read(&p)?;
+        match validate_dds(&bytes) {
+            Ok(info) => println!(
+                "Self-check OK: {} ({}x{}, {} bytes)",
+                p.display(),
+                info.width,
+                info.height,
+                bytes.len()
+            ),
+            Err(e) => return Err(format!("self-check FAILED for {}: {e}", p.display()).into()),
+        }
+    }
+    if !summary.failed.is_empty() {
+        return Err(format!("{} tiles failed to materialize", summary.failed.len()).into());
+    }
+    println!("Pack ready — launch X-Plane without mounting AutoOrtho.");
     Ok(())
 }

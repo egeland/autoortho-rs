@@ -8,13 +8,6 @@ phase — do not wire them into production code paths.
 
 ## Ownership
 
-- `pack-materializer/` — PROTOTYPE (bead-ayx, phase 2 of
-  `docs/adr/plugin-real-files-backend.md`): materializes real DDS tiles into
-  installed scenery packs to replace the FUSE mount. Tile→path mapping locked
-  to `src/fuse/mod.rs` `DdsPathParser` by roundtrip tests AND validated
-  against real python-AutoOrtho packs on ao-pc (see its README). `TileSource`
-  trait wraps the production `TileResolution` pipeline; live network proof in
-  its README.
 - `xplane-plugin/` — PROTOTYPE: bead-svv spike (PR #517, closed) graduating
   into the phase-3 gate plugin. `src/gate.rs` is the bead-pn3 gate state
   machine + UDP reply codec (pure logic, unit-tested; host FFI layer comes
@@ -25,9 +18,9 @@ phase — do not wire them into production code paths.
 
 - Tool crates are workspace members; dep on the root crate via
   `autoortho = { path = "../.." }`.
-- `pack-materializer` must never depend on `src/fuse` mount code — only on
-  `DdsPathParser` (the path contract) and `tiles`/`services` (the pipeline).
-  Phase 5 deletes `src/fuse`; this crate must survive it.
+- The pack materializer graduated into `src/scenery/materialize.rs`
+  (bead-ayx phase 2); see `scenery/AGENTS.md`. Tool crates must never depend
+  on `src/fuse` mount code — phase 5 deletes it.
 
 ## Verification
 

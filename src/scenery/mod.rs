@@ -12,6 +12,7 @@ pub mod discovery;
 pub mod download;
 pub mod extract;
 pub mod installer;
+pub mod materialize;
 pub mod orchestrator;
 pub mod packs_ini;
 pub mod paths;

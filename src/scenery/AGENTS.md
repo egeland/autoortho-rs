@@ -12,6 +12,13 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
 - `extract.rs` — ZIP extraction with progress reporting, path traversal protection
 - `installer.rs` — Pack metadata (`PackInfo`), save/load/list, re-exports from download/extract
 - `orchestrator.rs` — Business logic: region discovery, download+install workflow, progress tracking
+- `materialize.rs` — Pre-flight DDS materialization (plugin-gated backend,
+  phase 2+ of `docs/adr/plugin-real-files-backend.md`): enumerates pack tiles
+  from `terrain/*.ter` names, resolves through the production
+  `TileResolution` pipeline, writes real DDS atomically into `textures/`.
+  Path contract locked to `tiles::dds_path::DdsPathParser`; must never
+  depend on `crate::fuse` (survives phase-5 deletion). CLI: `autoortho
+  prepare`. Phase-3 streamer daemon reuses this module.
 - `packs_ini.rs` — Parse `packs.ini` configuration
 - `paths.rs` — `mount_dir()`, scenery path resolution
 - `simheaven.rs` — SimHeaven X-World integration
@@ -37,6 +44,11 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
 - `extract.rs` — ZIP extraction, uses `extract_unwrapped_root_dir` for single-root archives
 - `installer.rs` — `PackInfo` metadata, `save_pack_info()`, `load_pack_info()`, `list_installed_packs()`
 - `orchestrator.rs` — `download_and_install_region()` coordinates the full workflow
+- `materialize.rs` — `prepare_region()` is resume-safe (skips existing
+  non-empty DDS), continues past per-tile failures, reports progress via
+  callback. `production_source(provider)` builds the shared pipeline source.
+  DSF/ter-only packs: DDS bytes come from the network pipeline; there are no
+  source images in packs.
 - `discovery.rs` scans X-Plane directories for scenery packs
 - `paths.rs` provides cross-platform path resolution
 - `simheaven.rs` is optional integration
@@ -48,6 +60,9 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
 - `extract.rs` tests: extract_zip, extract_with_progress, traversal protection
 - `installer.rs` tests: save/load pack info, list installed, uninstall, migrate
 - `orchestrator.rs` tests: DownloadProgress tracking
+- `materialize.rs` tests: path-contract roundtrip via DdsPathParser, atomic
+  write residue, enumeration junk-skipping, region overlap, resume/skip,
+  failure tolerance: `cargo test --lib scenery::materialize`
 
 ## Child DOX Index
 

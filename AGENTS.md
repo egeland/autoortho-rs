@@ -229,7 +229,7 @@ When the user requests a durable behavior change, record it here or in the relev
 | `src/ui/screens/AGENTS.md` | Screen implementations (welcome, setup, settings, dashboard, etc.) |
 | `src/config/AGENTS.md` | Configuration: sub-configs, defaults, validation, env overrides |
 | `src/scenery/AGENTS.md` | Scenery pack discovery, download, installation, SimHeaven |
-| `tools/AGENTS.md` | Prototype/helper crates: pack-materializer, xplane-plugin, xplane-simulator |
+| `tools/AGENTS.md` | Prototype/helper crates: xplane-plugin, xplane-simulator |
 
 <!-- br-agent-instructions-v1 -->
 

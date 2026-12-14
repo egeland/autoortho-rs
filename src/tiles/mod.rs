@@ -6,6 +6,7 @@ pub mod assembler;
 pub mod assembly_pipeline;
 pub mod chunk;
 pub mod coords;
+pub mod dds_path;
 pub mod fallback;
 pub mod fetcher;
 pub mod healer;
