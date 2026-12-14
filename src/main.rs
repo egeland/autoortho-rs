@@ -105,6 +105,10 @@ enum Commands {
         /// Tile provider name (e.g. ARC, BI, GOOGLE)
         #[arg(long, default_value = "ARC")]
         provider: String,
+        /// Write 1024px solid-color placeholders for uncovered tiles instead
+        /// of fetching (offline, instant; real fetches replace them later)
+        #[arg(long, default_value_t = false)]
+        placeholder_fill: bool,
     },
 }
 
@@ -144,9 +148,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             lon,
             radius_km,
             provider,
+            placeholder_fill,
         } => {
             let rt = tokio::runtime::Runtime::new()?;
-            return rt.block_on(run_prepare(&pack, lat, lon, radius_km, &provider));
+            return rt.block_on(run_prepare(
+                &pack,
+                lat,
+                lon,
+                radius_km,
+                &provider,
+                placeholder_fill,
+            ));
         }
         Commands::Run => {
             info!("No subcommand provided, launching GUI mode by default.");
@@ -340,6 +352,7 @@ async fn run_prepare(
     lon: f64,
     radius_km: f64,
     provider: &str,
+    placeholder_fill: bool,
 ) -> Result<(), Box<dyn Error>> {
     use autoortho_lib::scenery::materialize::{
         LatLonBox, PackTile, pack_tiles, prepare_region, production_source, validate_dds,
@@ -379,6 +392,18 @@ async fn run_prepare(
     );
     if selected == 0 {
         println!("No pack tiles overlap the area — nothing to do.");
+        return Ok(());
+    }
+
+    if placeholder_fill {
+        use autoortho_lib::scenery::materialize::write_placeholders;
+        let started = std::time::Instant::now();
+        let n = write_placeholders(pack, &tiles, &bbox)?;
+        println!(
+            "Wrote {n} placeholder DDS (1024px solid) in {:.1?} — real fetches replace them on later 'prepare' runs.",
+            started.elapsed()
+        );
+        println!("Pack loadable — launch X-Plane without mounting AutoOrtho.");
         return Ok(());
     }
 

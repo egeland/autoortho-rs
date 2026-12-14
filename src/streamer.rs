@@ -72,10 +72,12 @@ impl PackSet {
     }
 }
 
-/// Is this tile already materialized (non-empty DDS on disk)?
+/// Is this tile already materialized with REAL imagery (non-empty DDS on
+/// disk, not a placeholder)?
 pub fn tile_is_materialized(pack_root: &Path, tile: &PackTile) -> bool {
     materialize_path(pack_root, tile.row, tile.col, "BI", tile.zoom)
         .ok()
+        .filter(|p| !crate::scenery::materialize::is_placeholder(p))
         .and_then(|p| std::fs::metadata(&p).ok())
         .map(|m| m.len() > 0)
         .unwrap_or(false)

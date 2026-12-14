@@ -94,6 +94,26 @@ pub fn write_tile_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Side length of solid-color placeholder DDS files written by
+/// `--placeholder-fill` (X-Plane needs SOME file at the path to avoid a
+/// missing-texture alert; real tiles are 4096 and overwrite these later).
+pub const PLACEHOLDER_SIZE: u32 = 1024;
+
+/// Is this DDS a placeholder (1024px header) rather than a real tile?
+/// Cheap check: reads only the header's width field.
+pub fn is_placeholder(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 20];
+    if f.read_exact(&mut head).is_err() {
+        return false;
+    }
+    let width = u32::from_le_bytes(head[16..20].try_into().expect("4-byte slice"));
+    width == PLACEHOLDER_SIZE
+}
+
 /// Anything that can produce DDS bytes for a tile: the cache/fallback/
 /// generate pipeline ([`TileResolution`]) in production, fakes in tests.
 pub trait TileSource {
@@ -306,6 +326,40 @@ pub struct PrepareTick {
     pub materialized: bool,
 }
 
+/// Write solid-color placeholder DDS for every selected tile that has no
+/// real DDS yet (placeholders included — they get refreshed). Offline and
+/// fast; the real materialization pass replaces them.
+pub fn write_placeholders(
+    pack_root: &Path,
+    tiles: &[PackTile],
+    bbox: &LatLonBox,
+) -> std::io::Result<usize> {
+    let mut written = 0;
+    for tile in tiles.iter().filter(|t| tile_overlaps_box(t, bbox)) {
+        let path = match materialize_path(pack_root, tile.row, tile.col, "BI", tile.zoom) {
+            Ok(p) => p,
+            Err(e) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    e.to_string(),
+                ));
+            }
+        };
+        if !is_placeholder(&path) && path.exists() {
+            continue; // real tile on disk - never overwrite with a placeholder
+        }
+        let dds = crate::pipeline::dds::build_fallback_dds(
+            PLACEHOLDER_SIZE,
+            PLACEHOLDER_SIZE,
+            crate::pipeline::dds::DdsFormat::BC3,
+            [66, 77, 55],
+        );
+        write_tile_atomic(&path, &dds)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
 /// Outcome of a prepare run.
 #[derive(Debug, PartialEq, Eq, Default)]
 pub struct PreparedArea {
@@ -341,8 +395,11 @@ where
         ..Default::default()
     };
     for (done, tile) in selected.into_iter().enumerate() {
+        // A placeholder counts as missing: it exists only so X-Plane does
+        // not alert, and must be replaced by a real fetch.
         let already = materialize_path(pack_root, tile.row, tile.col, "BI", tile.zoom)
             .ok()
+            .filter(|p| !is_placeholder(p))
             .and_then(|p| std::fs::metadata(&p).ok())
             .map(|m| m.len() > 0)
             .unwrap_or(false);
@@ -831,6 +888,60 @@ mod tests {
         assert_eq!(summary.failed.len(), 2, "both failures recorded");
         assert_eq!(summary.materialized, 0);
         assert_eq!(*ticks.lock().unwrap(), 2, "tick per tile even on failure");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn placeholders_are_written_detected_and_redone() {
+        let dir = std::env::temp_dir().join(format!("ao_ph_{}", std::process::id()));
+        make_pack(&dir, &["3_1_BI16.ter"]);
+        let b = TileCoord {
+            row: 3,
+            col: 1,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        let bbox: LatLonBox = (b.2, b.1, b.0, b.3);
+
+        let n = write_placeholders(&dir, &pack_tiles(&dir).unwrap(), &bbox).expect("fill ok");
+        assert_eq!(n, 1, "one placeholder written");
+        let path = dir.join("textures/3_1_BI16.dds");
+        assert!(path.exists());
+        assert!(
+            is_placeholder(&path),
+            "written file must be detected as placeholder"
+        );
+        assert_eq!(
+            validate_dds(&std::fs::read(&path).unwrap()).unwrap().width,
+            PLACEHOLDER_SIZE
+        );
+
+        // A real tile (4096) is never treated as a placeholder.
+        write_tile_atomic(&path, b"real-4096-payload-not-a-header").unwrap();
+        assert!(!is_placeholder(&path));
+
+        // Re-running placeholder fill on a real tile must not clobber it.
+        let n2 = write_placeholders(&dir, &pack_tiles(&dir).unwrap(), &bbox).unwrap();
+        assert_eq!(n2, 0, "real tile untouched");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"real-4096-payload-not-a-header"
+        );
+
+        // prepare_region treats a placeholder as missing (redo with source).
+        write_tile_atomic(&path, &{
+            let mut b = vec![0u8; 128];
+            b[0..4].copy_from_slice(b"DDS ");
+            b[12..16].copy_from_slice(&1024u32.to_le_bytes());
+            b[16..20].copy_from_slice(&1024u32.to_le_bytes());
+            b[84..88].copy_from_slice(b"DXT5");
+            b
+        });
+        let src = FakeSource::ok(b"REAL-DATA");
+        let summary = prepare_region(&src, &dir, &pack_tiles(&dir).unwrap(), &bbox, |_| {}).await;
+        assert_eq!(summary.materialized, 1, "placeholder redone as real tile");
+        assert_eq!(std::fs::read(&path).unwrap(), b"REAL-DATA");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
