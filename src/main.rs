@@ -3,19 +3,14 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use autoortho_lib::app_context::AppContext;
-use autoortho_lib::config::{AutoOrthoConfig, ConfigSnapshot};
-use autoortho_lib::dynamic_zoom::DynamicZoom;
-use autoortho_lib::scenery::paths::mount_dir;
+use autoortho_lib::config::AutoOrthoConfig;
 use autoortho_lib::tiles::fetcher::TileFetcher;
 use autoortho_lib::tiles::provider::ProviderFactory;
-use autoortho_lib::tiles::route_prefetch::RoutePrefetchEngine;
 use clap::{Parser, Subcommand};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::broadcast;
-use tracing::{info, warn};
+use tracing::info;
 use tracing_appender::rolling;
 use tracing_subscriber::{
     fmt,
@@ -89,12 +84,6 @@ enum Commands {
         /// Tile provider name (default: ARC)
         provider: Option<String>,
     },
-    /// Mount the filesystem at the specified path
-    #[cfg(feature = "fuse")]
-    Mount {
-        /// Mount point path (default: from config)
-        mountpoint: Option<String>,
-    },
     /// Run the server (default if no subcommand given)
     Run,
     /// Pre-flight: materialize real DDS tiles into an installed pack so
@@ -148,16 +137,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             let provider_name = provider.as_deref().unwrap_or("ARC");
             let rt = tokio::runtime::Runtime::new()?;
             return rt.block_on(test_tile_generation(provider_name));
-        }
-        #[cfg(feature = "fuse")]
-        Commands::Mount { mountpoint } => {
-            let config = AutoOrthoConfig::load();
-            let config_mount_dir = mount_dir(&config.xplane_path)
-                .to_string_lossy()
-                .into_owned();
-            let mount = mountpoint.unwrap_or(config_mount_dir);
-            let rt = tokio::runtime::Runtime::new()?;
-            return rt.block_on(run_with_mount(&mount));
         }
         Commands::Prepare {
             pack,
@@ -350,216 +329,6 @@ async fn test_tile_generation(provider_name: &str) -> Result<(), Box<dyn Error>>
     println!();
     println!("=== Test complete ===");
 
-    Ok(())
-}
-
-/// Start night exclusion monitor that updates the filesystem's night flag
-/// based on sun pitch from the dataref tracker.
-fn start_night_exclusion_monitor(
-    night_flag: Arc<std::sync::atomic::AtomicBool>,
-    tracker: Arc<dyn autoortho_lib::xplane::FlightDataTracker>,
-    night_threshold: f32,
-    day_threshold: f32,
-) {
-    use autoortho_lib::time_exclusion::TimeExclusion;
-
-    info!(
-        "Night exclusion enabled (night <= {}°, day >= {}°)",
-        night_threshold, day_threshold
-    );
-
-    tokio::spawn(async move {
-        let te = TimeExclusion::new(night_threshold, day_threshold);
-        loop {
-            let data = tracker.get_flight_data();
-            if data.data_valid {
-                let is_night = te.is_night(data.sun_pitch);
-                night_flag.store(is_night, std::sync::atomic::Ordering::Relaxed);
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        }
-    });
-}
-
-/// Run with FUSE mount — serves DDS tiles at the mount point.
-async fn run_with_mount(mountpoint: &str) -> Result<(), Box<dyn Error>> {
-    #[cfg(feature = "fuse")]
-    use std::path::Path;
-
-    info!(
-        "AutoOrtho Rust v{} starting with FUSE mount",
-        env!("CARGO_PKG_VERSION")
-    );
-
-    let config = AutoOrthoConfig::default();
-    let context = AppContext::init(config).await?;
-
-    let config_snapshot: ConfigSnapshot = (&*context.config.read()).into();
-
-    let dynamic_zoom = DynamicZoom::new(
-        config_snapshot.tile.zoom_rules.clone(),
-        &config_snapshot.tile.provider,
-    );
-    if config_snapshot.tile.enable_dynamic_zoom {
-        info!(
-            "Dynamic zoom enabled with {} rules",
-            dynamic_zoom.zoom_rules().len()
-        );
-    }
-
-    info!(
-        "Custom map: {} cells defined",
-        context.custom_map.get_cells().len()
-    );
-
-    let chunk_cache_entries = config_snapshot.chunk_memory_cache_entries();
-    let dds_cache_entries = config_snapshot.dds_memory_cache_entries();
-    info!(
-        "Memory cache: {} chunk entries, {} DDS tile entries",
-        chunk_cache_entries, dds_cache_entries
-    );
-
-    let provider_name = config_snapshot.tile.provider.clone();
-    info!("Provider: {} ({})", provider_name, provider_name);
-
-    // Start web server
-    let stats = context.stats.clone();
-    let tracker = context.tracker.clone();
-    let web_config = context.config.clone();
-
-    // Shutdown channel for graceful termination of background tasks
-    let (shutdown_tx, _) = broadcast::channel(1);
-
-    // Web UI shutdown: the sender MUST stay alive for the process lifetime —
-    // dropping it closes the watch channel and axum's graceful shutdown
-    // tears the server down immediately (web UI dead on arrival).
-    let (_web_shutdown_tx, web_shutdown_rx) = tokio::sync::watch::channel(false);
-    let addr = autoortho_lib::webui::start_server_with_shutdown(
-        autoortho_lib::webui::WEB_UI_PORT,
-        stats.clone(),
-        tracker.clone(),
-        web_config.clone(),
-        web_shutdown_rx,
-    )
-    .await
-    .map_err(|e| format!("Web server error: {}", e))?;
-    info!("Web UI at http://{}", addr);
-
-    // Background tile healer: re-generates disk-cached tiles that contain
-    // fallback-color chunks from failed fetches (dark-green patches).
-    autoortho_lib::tiles::healer::spawn_healer(
-        context.fs.resolution_arc(),
-        shutdown_tx.subscribe(),
-        autoortho_lib::tiles::healer::INITIAL_DELAY,
-        autoortho_lib::tiles::healer::PASS_INTERVAL,
-    );
-
-    // Live X-Plane telemetry: feed the dataref tracker from X-Plane's UDP
-    // datarefs so night exclusion, position-aware prefetch and dynamic zoom
-    // work in headless mount mode too (GUI mode starts this via Start services).
-    let (xplane_host, xplane_port) = {
-        let cfg = context.config.read();
-        (cfg.network.xplane_host.clone(), cfg.network.xplane_port)
-    };
-    match format!("{}:{}", xplane_host, xplane_port).parse::<std::net::SocketAddr>() {
-        Ok(xplane_addr) => {
-            autoortho_lib::xplane::udp_loop::spawn_tracker(
-                context.tracker.clone(),
-                xplane_addr,
-                shutdown_tx.subscribe(),
-            );
-            info!("X-Plane telemetry tracking {}", xplane_addr);
-        }
-        Err(e) => warn!(
-            "Invalid X-Plane address {}:{}: {}",
-            xplane_host, xplane_port, e
-        ),
-    }
-
-    // Night exclusion: poll sun_pitch from the dataref tracker and update the
-    // filesystem's night exclusion flag accordingly.
-    let fs = context.fs.clone();
-    if config_snapshot.night.enable_night_exclusion {
-        let night_flag = fs.night_exclusion_flag();
-        let tracker_for_night = tracker.clone();
-        start_night_exclusion_monitor(
-            night_flag,
-            tracker_for_night,
-            config_snapshot.night.night_threshold,
-            config_snapshot.night.day_threshold,
-        );
-    } else {
-        info!("Night exclusion disabled");
-    }
-
-    // SimBrief route prefetch: if user_id is configured, fetch flight plan and start prefetch
-    let simbrief_user_id = config_snapshot.flight.simbrief_user_id.clone();
-    if !simbrief_user_id.is_empty() {
-        let config = context.config.clone();
-        let fetcher = context.fetcher.clone();
-        let tracker = context.tracker.clone();
-        let shutdown_rx = shutdown_tx.subscribe();
-        tokio::spawn(async move {
-            let engine = RoutePrefetchEngine::new(simbrief_user_id, config, fetcher, tracker);
-            if let Err(e) = engine.run(shutdown_rx).await {
-                warn!("SimBrief prefetch error: {}", e);
-            }
-        });
-    }
-
-    // Create mount point if it doesn't exist (also clears a leftover
-    // mount point junction from a previous run).
-    let mount_path = Path::new(mountpoint);
-    autoortho_lib::fuse::platform::prepare_mount_dir(mount_path)?;
-
-    info!("Mounting FUSE at: {}", mountpoint);
-    info!("Press Ctrl+C to unmount and shut down.");
-    info!(
-        "Or stat {}/.poison to trigger graceful shutdown.",
-        mountpoint
-    );
-
-    // Listen for Ctrl+C to trigger graceful shutdown
-    let shutdown_tx_clone = shutdown_tx.clone();
-    tokio::spawn(async move {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => {
-                info!("Ctrl+C received, initiating shutdown...");
-                let _ = shutdown_tx_clone.send(());
-            }
-            Err(e) => {
-                warn!("Failed to listen for Ctrl+C: {}", e);
-            }
-        }
-    });
-
-    // Mount blocks until unmounted
-    let runtime_handle = tokio::runtime::Handle::current();
-    let fs_clone = fs.clone();
-    let mount_path = mount_path.to_path_buf();
-
-    // Run FUSE mount in a blocking thread (it blocks until unmounted)
-    tokio::task::spawn_blocking::<_, Result<(), String>>(move || {
-        #[cfg(not(windows))]
-        use autoortho_lib::fuse::mount::mount as generic_mount;
-        #[cfg(windows)]
-        use autoortho_lib::fuse::mount_win::mount;
-        #[cfg(not(windows))]
-        let result = generic_mount(fs_clone, &mount_path, runtime_handle);
-        #[cfg(windows)]
-        let result = mount(
-            fs_clone,
-            &mount_path,
-            runtime_handle,
-            Arc::new(context.clone()),
-        );
-
-        result.map_err(|e| e.to_string())
-    })
-    .await?
-    .map_err(|e| format!("FUSE mount error: {}", e))?;
-
-    info!("FUSE unmounted. Shutting down.");
     Ok(())
 }
 

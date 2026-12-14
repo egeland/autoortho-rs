@@ -74,32 +74,6 @@ texpresso = { version = "2.0.2", features = ["rayon"] }
 zip = "9"
 futures-lite = "2.6"
 
-# FUSE support - unifuse provides cross-platform async FUSE (fuse3 on Unix)
-# On Windows, use Dokan (user-mode file system)
-# Note: on Windows, unifuse has compatibility issues, so we use Dokan directly instead
-[target.'cfg(not(windows))'.dependencies]
-unifuse = { version = "0.2", optional = true }
-libc = { version = "0.2", optional = true }
-
-# Windows: use Dokan (user-mode file system)
-# Using crates.io version (0.3.x)
-[target.'cfg(windows)'.dependencies]
-dokan = { git = "https://github.com/dokan-dev/dokan-rust", package = "dokan", optional = true }
-dokan-sys = { git = "https://github.com/dokan-dev/dokan-rust", package = "dokan-sys", optional = true }
-widestring = { version = "1.2", optional = true }
-winapi = { version = "0.3", optional = true }
-
-[features]
-default = ["fuse"]
-fuse = [
-  "dep:unifuse",
-  "dep:libc",
-  "dep:dokan",
-  "dep:dokan-sys",
-  "dep:widestring",
-  "dep:winapi",
-]
-
 [dev-dependencies]
 tempfile = "3"
 criterion = "0.8"

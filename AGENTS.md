@@ -15,8 +15,6 @@
 
 - **Release Completion**: A release isn't complete when the GitHub Release tag is created. It's only done when the `release.yml` workflow (which compiles binaries for Linux/macOS/Windows and uploads them) completes successfully.
 - **Windows Subsystem**: `cfg_attr` is compile-time only. Runtime console toggle needs `hide_console` crate or WinAPI `FreeConsole`.
-- **Dokan + widestring version mismatch (May 2026)**: The crates.io `dokan` 0.3.x depends on `widestring 0.4.x` (generic `UCStr<C>` type), while a direct dep on `widestring 1.x` (concrete `U16CStr` type) caused two incompatible versions to coexist. Fix: use the GitHub dokan (`dokan230`) which uses `widestring 1.2`, add `widestring = "1.2"` as a direct dep (enabled by `fuse` feature), and import `U16CStr`/`U16CString` directly from `widestring` (not from `dokan`, which doesn't pub-re-export them).
-
 ## Project Identity
 
 - **Name**: autoortho-rs
@@ -36,9 +34,9 @@ See the DOX section below for more about the structure.
 
 ## Platform-Specific Notes
 
-- **Windows**: Dokan2 required, `Dokan.dll` must be distributed. Use the GitHub dokan (dokan230) in `Cargo.toml`, not crates.io version (dokan206) — the crates.io version depends on incompatible `widestring 0.4.x`.
-- **macOS**: macFUSE required for FUSE mounting
-- **Linux**: libfuse-dev required for building
+- **Windows**: gate plugin built for win_x64 (MSVC); no kernel/driver deps (Dokan removed in phase 5)
+- **macOS**: no FUSE needed (mount serving removed; real-files backend)
+- **Linux**: libfuse-dev no longer required
 - **Cross-Compilation**: Cross-compile via `cargo-dist`: x86_64 Linux (gnu/musl), macOS (x86_64/aarch64), Windows (x86_64 msvc)
 
 NOTE: local development happens on a MacOS machine, and some features for other platforms are gated, and won't run on Mac. Do not assume that a clean `clippy build` on Mac means Windows will also build. This needs CI testing to confirm.
@@ -221,7 +219,6 @@ When the user requests a durable behavior change, record it here or in the relev
 |------|-------|
 | `src/pipeline/AGENTS.md` | Image processing: JPEG decode, DDS gen, cache, budget |
 | `src/tiles/AGENTS.md` | Tile engine: coords, chunks, assembly, prefetch, providers, fetcher, fallback |
-| `src/fuse/AGENTS.md` | FUSE/Dokan virtual filesystem, DDS path parsing |
 | `src/services/AGENTS.md` | Service traits for DI: TileService, FakeTileService |
 | `src/xplane/AGENTS.md` | X-Plane integration: dataref, simbrief, UDP |
 | `src/webui/AGENTS.md` | Web UI: axum server, WebSocket, REST API, custom map |

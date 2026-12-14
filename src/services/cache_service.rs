@@ -80,12 +80,10 @@ pub trait CacheService: Send + Sync {
 ///
 /// Wraps a `parking_lot::Mutex<DdsCache>` to provide `&self` access
 /// (interior mutability) matching the `CacheService` trait's `&self` methods.
-#[cfg(feature = "fuse")]
 pub struct DdsCacheService {
     cache: std::sync::Arc<parking_lot::Mutex<crate::pipeline::cache::DdsCache>>,
 }
 
-#[cfg(feature = "fuse")]
 impl DdsCacheService {
     /// Create a new DdsCacheService wrapping an existing DdsCache.
     pub fn new(cache: crate::pipeline::cache::DdsCache) -> Self {
@@ -102,7 +100,6 @@ impl DdsCacheService {
     }
 }
 
-#[cfg(feature = "fuse")]
 #[async_trait]
 impl CacheService for DdsCacheService {
     async fn get(&self, key: &str) -> CacheResult<(Vec<u8>, DdsCacheMetadata)> {

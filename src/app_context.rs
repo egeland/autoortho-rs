@@ -7,11 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::config::AutoOrthoConfig;
-#[cfg(feature = "fuse")]
-use crate::fuse::filesystem::DdsFileSystem;
 use crate::pipeline::cache::DdsCache;
-use crate::scenery::paths::scenery_data_dir;
-use crate::services::{StatsService, StatsServiceImpl};
 use crate::stats::StatsStore;
 use crate::tiles::fetcher::TileFetcher;
 use crate::tiles::provider::ProviderFactory;
@@ -26,8 +22,6 @@ pub struct AppContext {
     pub tracker: Arc<dyn FlightDataTracker>,
     pub fetcher: Arc<TileFetcher>,
     pub dds_cache: Option<Arc<ParkMutex<DdsCache>>>,
-    #[cfg(feature = "fuse")]
-    pub fs: Arc<DdsFileSystem>,
     pub custom_map: Arc<CustomMapStore>,
     pub tile_progress: Arc<crate::ui::state::TileProgress>,
 }
@@ -60,37 +54,11 @@ impl AppContext {
             .join("custom_map.json");
         let custom_map = CustomMapStore::load(custom_map_path);
 
-        let dds_cache_entries = config.dds_memory_cache_entries();
-
         let fetcher = Arc::new(Self::new_fetcher(&config));
         let dds_cache = Self::new_cache(&config);
 
         let tile_progress = Arc::new(crate::ui::state::TileProgress::new());
         let stats = Arc::new(StatsStore::new());
-
-        let fs = {
-            #[cfg(feature = "fuse")]
-            {
-                let stats_service: Arc<dyn StatsService> =
-                    Arc::new(StatsServiceImpl::new(stats.clone()));
-                let mut builder = DdsFileSystem::builder(fetcher.clone(), &config.tile.provider)
-                    .cache_entries(dds_cache_entries)
-                    .custom_map(custom_map.clone())
-                    .root(scenery_data_dir(&config.cache_dir))
-                    .tile_progress(tile_progress.clone())
-                    .stats(stats_service);
-
-                if let Some(dc) = dds_cache.clone() {
-                    builder = builder.disk_cache(dc);
-                }
-
-                Arc::new(builder.build())
-            }
-            #[cfg(not(feature = "fuse"))]
-            {
-                panic!("DdsFileSystem requires fuse feature");
-            }
-        };
 
         let tracker = Arc::new(DatarefTracker::new());
 
@@ -100,8 +68,6 @@ impl AppContext {
             tracker,
             fetcher,
             dds_cache,
-            #[cfg(feature = "fuse")]
-            fs,
             custom_map,
             tile_progress,
         })
@@ -109,7 +75,6 @@ impl AppContext {
 }
 
 #[cfg(test)]
-#[cfg(feature = "fuse")]
 mod tests {
     use super::*;
     use tempfile::TempDir;

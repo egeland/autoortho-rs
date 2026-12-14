@@ -8,7 +8,7 @@ A pure Rust reimplementation of AutoOrtho for X-Plane satellite scenery, providi
 ## Features
 
 - **Multiple Tile Providers**: Google Maps, Bing Maps, ArcGIS, USGS NAIP, USGS Topo, EOX, Firefly
-- **Cross-Platform FUSE Filesystem**: Linux (libfuse), macOS (macFUSE), Windows (Dokan2)
+- **Plugin-Gated Real-Files Backend**: pre-materialized DDS + X-Plane gate plugin + streamer daemon (no filesystem mount)
 - **Real-Time Updates**: Web UI with live flight tracking via WebSocket
 - **Intelligent Caching**: DDS tile disk cache with LRU eviction and zstd compression
 - **Dynamic Zoom**: Altitude-based zoom level adjustment
@@ -38,12 +38,6 @@ A pure Rust reimplementation of AutoOrtho for X-Plane satellite scenery, providi
 - `provider.rs`: Pluggable tile source interface
 - `fetcher.rs`: Concurrent chunk fetching with RwLock-based caching
 - `fallback.rs`: Fallback system for missing tiles
-
-**FUSE Filesystem** (`src/fuse/`)
-
-- `filesystem.rs`: Virtual filesystem operations (getattr, read, listdir)
-- `mount.rs`: Linux/macOS FUSE mounting via unifuse
-- `mount_win.rs`: Windows Dokan2 mounting
 
 **X-Plane Integration** (`src/xplane/`)
 
@@ -110,9 +104,9 @@ chunk_memory_cache_mb = 512
 ### Prerequisites
 
 - Rust 1.75+ (install via [rustup](https://rustup.rs/))
-- **macOS**: macFUSE 4.x (install via Homebrew)
-- **Linux**: libfuse-dev (install via package manager)
-- **Windows**: Dokan2 (download from [github.com/dokan-dev/dokany](https://github.com/dokan-dev/dokany))
+- **macOS**: X-Plane 12 (any recent version)
+- **Linux**: X-Plane 12
+- **Windows**: X-Plane 12 (gate plugin built for win_x64)
 
 ### Build Commands
 
@@ -188,7 +182,6 @@ Rotation is configured via `log_rotation` in `config.toml`.
 | Config | config-rs + serde |
 | Error handling | thiserror |
 | Date/time | chrono |
-| Filesystem | unifuse, dokan |
 | Platform detection | sysinfo |
 | Logging | tracing, tracing-subscriber, tracing-appender |
 
@@ -196,9 +189,9 @@ Rotation is configured via `log_rotation` in `config.toml`.
 
 | Platform | Filesystem | Status |
 |----------|------------|--------|
-| macOS | macFUSE | ✅ Tested |
-| Linux | libfuse | ✅ Tested |
-| Windows | Dokan2 | ✅ Tested |
+| macOS | Real-files backend | ✅ Verified (prepare + live tile proof) |
+| Windows | Real-files backend | ✅ In verification (gate plugin + daemon deployed) |
+| Linux | Real-files backend | Untested |
 
 **Windows GUI Note**: Release builds (`--release`) use `windows_subsystem = "windows"` and will not show a console window. Debug builds retain the console for development. Logs are written to `%LOCALAPPDATA%\autoortho\autoortho.log`.
 
@@ -213,7 +206,6 @@ measurements in [`docs/benchmarks/`](docs/benchmarks/).
 4. **Single Tokio Runtime**: Shared runtime for all async components
 5. **Broadcast Channel**: WebSocket clients receive position updates via broadcast
 6. **Fallback Levels**: Cache → Blur → Network → Solid for graceful degradation
-7. **Dokan mount hardening**: 600 s mount timeout + junction recovery on restart (`docs/adr/dokan-mount-timeout.md`, `docs/adr/mount-junction-recovery.md`)
 8. **Partial tile retention**: throttled tiles serve what arrived; the healer backfills (`docs/adr/partial-tile-imagery-retention.md`)
 9. **Web UI shutdown contract**: the watch sender must outlive the server (`docs/adr/webui-shutdown-sender-contract.md`)
 

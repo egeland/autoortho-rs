@@ -11,8 +11,8 @@
 //! fallback → generate) and writes it atomically to that real path.
 //!
 //! Contract: the path format mirrors `tiles::dds_path::DdsPathParser` (the
-//! mount-side parser) and is locked by roundtrip tests. This module must not
-//! depend on `crate::fuse` — it survives phase-5 fuse deletion.
+//! path parser the mount used) and is locked by roundtrip tests. The mount
+//! has been deleted (phase 5); this module is the sole serving-path prep.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -157,7 +157,7 @@ impl TileSource for TileResolution {
 
 /// Build the production [`TileResolution`] source for a named provider
 /// (e.g. "ARC"). Used by the CLI prepare command and the phase-3 streamer
-/// daemon; wiring mirrors the mount's construction in `fuse::filesystem`.
+/// daemon; wiring matches the serving path the mount used to construct.
 pub fn production_source(provider: &str) -> Result<TileResolution, String> {
     let prov = ProviderFactory::create(provider)
         .ok_or_else(|| format!("unknown tile provider: {provider}"))?;

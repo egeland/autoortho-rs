@@ -1,7 +1,7 @@
 # ADR: Replace FUSE/Dokan With Plugin-Gated Real-Files Serving
 
 **Date:** 2026-12-13
-**Status:** Accepted (target: complete removal of FUSE/Dokan/macFUSE serving)
+**Status:** Accepted — phases 2-3 implemented (materializer + gate plugin + streamer daemon); phase 5 removal complete: `src/fuse/`, Dokan/unifuse/macFUSE deps and the `fuse` feature are deleted. Final flight verification pending on ao-pc.
 **Evidence:** `docs/benchmarks/xplane-plugin-spike.md`, bead-svv spike (PR #517)
 
 ---

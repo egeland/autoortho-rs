@@ -63,12 +63,10 @@ pub trait FallbackService: Send + Sync {
 }
 
 /// Production implementation backed by FallbackSystem.
-#[cfg(feature = "fuse")]
 pub struct FallbackServiceImpl {
     system: std::sync::Arc<parking_lot::Mutex<crate::tiles::fallback::FallbackSystem>>,
 }
 
-#[cfg(feature = "fuse")]
 impl FallbackServiceImpl {
     /// Create a new FallbackServiceImpl wrapping a FallbackSystem.
     pub fn new(system: crate::tiles::fallback::FallbackSystem) -> Self {
@@ -85,7 +83,6 @@ impl FallbackServiceImpl {
     }
 }
 
-#[cfg(feature = "fuse")]
 #[async_trait]
 impl FallbackService for FallbackServiceImpl {
     async fn find_fallback(
@@ -260,7 +257,6 @@ pub(crate) mod tests {
     }
 
     /// Test that production FallbackServiceImpl wraps FallbackSystem correctly.
-    #[cfg(feature = "fuse")]
     #[tokio::test]
     async fn test_fallback_service_impl_wraps_system() {
         use crate::tiles::fallback::{FallbackConfig, FallbackSystem};

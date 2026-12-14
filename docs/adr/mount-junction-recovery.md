@@ -1,7 +1,7 @@
 # ADR: Mount-Point Junction Recovery Before Windows Mounts
 
 **Date:** 2026-12-13 (decision first verified in the field 2026-11-08, bead-3r4)
-**Status:** Accepted
+**Status:** Accepted — **Superseded: the FUSE/Dokan mount was removed (phase 5 of plugin-real-files-backend.md).**
 
 ---
 

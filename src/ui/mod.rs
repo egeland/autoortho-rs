@@ -16,7 +16,6 @@ pub mod prefetch_state;
 pub mod scenery_state;
 pub mod service_state;
 pub mod simbrief_state;
-use crate::scenery::paths::mount_dir;
 use crate::xplane::simbrief::FlightPlan;
 
 /// Saved window geometry to restore on boot: (x, y, width, height)
@@ -731,70 +730,9 @@ pub(crate) async fn start_all_services(
         shutdown_rx,
     ));
 
-    // Mount the FUSE filesystem (only if configured and available)
-    #[cfg(feature = "fuse")]
-    {
-        let mount_dir = mount_dir(&config.xplane_path);
-        let should_mount = !config.xplane_path.is_empty()
-            && !mount_dir.to_string_lossy().is_empty()
-            && crate::fuse::platform::is_fuse_available();
-
-        if should_mount {
-            // Ensure mount point directory exists — warn but continue on failure
-            if let Err(e) = std::fs::create_dir_all(&mount_dir) {
-                log::warn!(
-                    "Failed to create mount directory: {} — continuing anyway",
-                    e
-                );
-            }
-
-            // Clean up any stale mount before mounting
-            // Also clean up old mount point (z_autoortho/textures) from v0.8.9
-            let old_mount = mount_dir.join("textures");
-            if let Err(e) = crate::fuse::platform::cleanup_mount(&mount_dir) {
-                log::debug!("Stale mount cleanup failed (ignored): {}", e);
-            }
-            if let Err(e) = crate::fuse::platform::cleanup_mount(&old_mount) {
-                log::debug!("Old mount cleanup failed (ignored): {}", e);
-            }
-
-            // Start FUSE mount in background
-            let fs_clone = context.fs.clone();
-            let mount_path = mount_dir.to_path_buf();
-            let runtime_handle = tokio::runtime::Handle::current();
-
-            tokio::task::spawn_blocking(move || {
-                #[cfg(not(windows))]
-                use crate::fuse::mount::mount;
-                #[cfg(windows)]
-                use crate::fuse::mount_win::mount;
-
-                #[cfg(not(windows))]
-                let result = mount(fs_clone, &mount_path, runtime_handle);
-                #[cfg(windows)]
-                let result = mount(
-                    fs_clone,
-                    &mount_path,
-                    runtime_handle,
-                    std::sync::Arc::new(context.clone()),
-                );
-
-                match result {
-                    Ok(()) => Ok::<(), String>(()),
-                    Err(e) => {
-                        log::warn!("FUSE mount failed (non-fatal): {}", e);
-                        Ok::<(), String>(()) // Don't fail service startup if FUSE fails
-                    }
-                }
-            });
-        } else {
-            log::info!("FUSE mount skipped: xplane_path not configured or FUSE unavailable");
-        }
-    }
-    #[cfg(not(feature = "fuse"))]
-    {
-        log::info!("FUSE mount skipped: fuse feature not enabled");
-    }
+    // FUSE mount removed (phase 5, docs/adr/plugin-real-files-backend.md):
+    // imagery is served by pre-materialized real files + the gate plugin /
+    // streamer daemon, not a filesystem mount.
 
     Ok((
         format!("http://{}", addr),
@@ -1523,7 +1461,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg(feature = "fuse")]
     async fn test_start_services_skips_mount_when_no_xplane_path() {
         let mut config = AutoOrthoConfig::default();
         config.xplane_path = "".to_string(); // Not configured
@@ -1547,10 +1484,9 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg(feature = "fuse")]
-    async fn test_start_services_handles_fuse_unavailable() {
+    async fn test_start_services_with_unconfigured_xplane_path() {
         let mut config = AutoOrthoConfig::default();
-        // Use a path that exists but FUSE can't mount (for testing)
+        // A path that exists but has no X-Plane installation (for testing)
         config.xplane_path = "/tmp/nonexistent_xplane".to_string();
         // Use temp directory for cache to avoid polluting user environment
         config.cache_dir = TempDir::new().unwrap().path().to_string_lossy().to_string();
@@ -1562,10 +1498,10 @@ mod tests {
         // Use port 0 to get a random available port
         let result = start_all_services(0, "127.0.0.1", 49000, config, shutdown_rx).await;
 
-        // Web server + tracker should start regardless of FUSE status
+        // Web server + tracker should start; no mount involved anymore.
         assert!(
             result.is_ok(),
-            "Services should start even if FUSE fails: {:?}",
+            "Services should start without any mount: {:?}",
             result.err()
         );
     }
@@ -1642,27 +1578,6 @@ mod tests {
         assert_eq!(
             app.state.dds_cache_size_bytes, expected_size,
             "Tick should poll DdsCache and update dds_cache_size_bytes"
-        );
-    }
-
-    #[test]
-    fn test_fuse_mount_conditional_on_config() {
-        // Test with empty xplane_path
-        let config_empty = {
-            let mut c = AutoOrthoConfig::default();
-            c.xplane_path = "".to_string();
-            c
-        };
-
-        let mount_dir = mount_dir(&config_empty.xplane_path);
-        let mount_str = mount_dir.to_string_lossy();
-        // When xplane_path is empty, the mount decision must evaluate to false.
-        let should_mount = !config_empty.xplane_path.is_empty() && mount_dir.exists();
-
-        assert!(
-            !should_mount,
-            "Mount should be skipped when xplane_path is empty; computed mount dir: {}",
-            mount_str
         );
     }
 

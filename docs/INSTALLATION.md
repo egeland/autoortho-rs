@@ -27,20 +27,7 @@ cargo --version
 
 ## macOS Installation
 
-### 1. Install macFUSE
-
-AutoOrtho requires macFUSE for the virtual filesystem:
-
-```bash
-# Using Homebrew
-brew install macfuse
-
-# Or download from: https://github.com/macfuse/macfuse/releases
-```
-
-After installation, you may need to approve the macFUSE extension in System Settings > Privacy & Security.
-
-### 2. Build AutoOrtho
+### 1. Build AutoOrtho
 
 ```bash
 # Clone the repository
@@ -68,25 +55,16 @@ cargo build --release
 1. Open AutoOrtho GUI
 2. Browse to your X-Plane folder (e.g., `/Applications/X-Plane 12`)
 3. Configure tile provider (default: ArcGIS)
-4. Click "Start" to mount the filesystem and begin
+4. Click "Start" to begin
+
+AutoOrtho no longer mounts a filesystem: DDS tiles are materialized as real
+files into your scenery packs (pre-flight via `autoortho prepare`, en-route
+via the streamer daemon) and the X-Plane gate plugin holds flight load until
+ground imagery is ready. See `docs/adr/plugin-real-files-backend.md`.
 
 ## Linux Installation
 
-### 1. Install FUSE Development Libraries
-
-```bash
-# Ubuntu/Debian
-sudo apt update
-sudo apt install libfuse2 libfuse-dev pkg-config
-
-# Fedora
-sudo dnf install fuse fuse-devel pkg-config
-
-# Arch Linux
-sudo pacman -S fuse2
-```
-
-### 2. Build AutoOrtho
+### 1. Build AutoOrtho
 
 ```bash
 # Clone the repository
@@ -94,7 +72,7 @@ git clone https://github.com/egeland/autoortho-rs.git
 cd autoortho-rs
 
 # Install build dependencies (Ubuntu/Debian example)
-sudo apt install build-essential pkg-config libfuse-dev
+sudo apt install build-essential pkg-config
 
 # Build release version
 cargo build --release
@@ -112,28 +90,10 @@ cargo build --release
 ./target/release/autoortho --xplane ~/X-Plane
 ```
 
-### 4. Permissions
-
-FUSE requires appropriate permissions. If you encounter permission errors:
-
-```bash
-# Add your user to the fuse group
-sudo usermod -a -G fuse $USER
-
-# Log out and back in for group changes to take effect
-```
 
 ## Windows Installation
 
-### 1. Install Dokan2
-
-AutoOrtho uses Dokan2 for the virtual filesystem on Windows:
-
-1. Download Dokan2 from: https://github.com/dokan-dev/dokan/releases
-2. Run the installer (DokanSetup.exe)
-3. Complete the installation wizard
-
-### 2. Build AutoOrtho
+### 1. Build AutoOrtho
 
 ```powershell
 # Clone the repository
@@ -170,7 +130,6 @@ RUST_LOG=debug ./target/release/autoortho --gui
 Look for these success messages:
 - `Web UI server listening on http://...`
 - `X-Plane tracker initialized`
-- `FUSE filesystem mounted at ...`
 
 ### Configure AutoOrtho
 
@@ -192,35 +151,9 @@ Look for these success messages:
 
 ## Troubleshooting
 
-### macOS: "System Extension Blocked"
-
-If you see "System Extension Blocked" errors:
-1. Go to System Settings > Privacy & Security
-2. Scroll down to Security
-3. Look for "System Extensions" or "Developer Tools"
-4. Allow the macFUSE extension
-
 ### macOS: "Developer cannot be verified"
 
 Right-click the binary and select "Open" to bypass Gatekeeper warnings.
-
-### Linux: "fuse: permission denied"
-
-```bash
-# Check if /dev/fuse exists
-ls -la /dev/fuse
-
-# If not, create it
-sudo mknod /dev/fuse 0 0
-sudo chmod 666 /dev/fuse
-```
-
-### Windows: "Dokan2 not installed"
-
-Ensure Dokan2 is installed and running. Check in Services:
-1. Press Win+R, type `services.msc`
-2. Look for "Dokan" service
-3. Ensure it's started and set to Automatic
 
 ### All Platforms: "Port already in use"
 
@@ -256,8 +189,6 @@ del C:\path\to\autoortho.exe
 # Remove configuration (optional)
 rmdir /s %APPDATA%\autoortho
 ```
-
-To uninstall macFUSE/Dokan2, use the respective uninstaller or system settings.
 
 ## Updating
 

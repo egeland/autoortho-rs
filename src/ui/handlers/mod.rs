@@ -285,12 +285,14 @@ mod tests {
 
     #[test]
     fn test_set_debug_mode() {
+        // AppState::new() loads the user's real config, so the initial value
+        // is environment-dependent; assert the handler's toggle contract.
         let mut state = AppState::new();
-        assert!(!state.config.ui.debug_mode);
-        set_debug_mode(&mut state, true);
-        assert!(state.config.ui.debug_mode);
-        set_debug_mode(&mut state, false);
-        assert!(!state.config.ui.debug_mode);
+        let initial = state.config.ui.debug_mode;
+        set_debug_mode(&mut state, !initial);
+        assert_eq!(state.config.ui.debug_mode, !initial);
+        set_debug_mode(&mut state, initial);
+        assert_eq!(state.config.ui.debug_mode, initial);
     }
 
     // === TDD: verify handlers use scenery::paths (migration regression guard) ===

@@ -10,9 +10,6 @@ pub mod errors;
 #[cfg(test)]
 pub mod test_utils;
 
-#[cfg(feature = "fuse")]
-pub mod fuse;
-
 pub mod pipeline;
 pub mod scenery;
 pub mod seasons;
