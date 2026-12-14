@@ -18,6 +18,7 @@ pub mod scenery;
 pub mod seasons;
 pub mod services;
 pub mod stats;
+pub mod streamer;
 pub mod tiles;
 pub mod time_exclusion;
 pub mod ui;

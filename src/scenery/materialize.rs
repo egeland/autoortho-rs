@@ -126,6 +126,19 @@ pub async fn materialize_tile<S: TileSource>(
     Ok(path)
 }
 
+/// Arc-wrapped sources work too (streamer daemon spawns with owned state).
+impl<S: TileSource + Send + Sync> TileSource for std::sync::Arc<S> {
+    fn resolve_tile(
+        &self,
+        row: u32,
+        col: u32,
+        maptype: &str,
+        zoom: u32,
+    ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send {
+        (**self).resolve_tile(row, col, maptype, zoom)
+    }
+}
+
 /// Production tile source: the existing cache → fallback → generate pipeline.
 impl TileSource for TileResolution {
     async fn resolve_tile(
