@@ -43,7 +43,9 @@ impl PositionFeed for FixedOrTrackerFeed {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_log::LogTracer::init().map_err(|e| format!("log init: {e}"))?;
+    // NOTE: no explicit tracing_log::LogTracer::init() here —
+    // tracing-subscriber's default features already bridge the log facade,
+    // and a second install panics with SetLoggerError (seen on Windows).
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -57,10 +59,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut provider = "ARC".to_string();
     let mut lat: Option<f64> = None;
     let mut lon: Option<f64> = None;
-    let mut ahead_km = 15.0f64;
-    let mut ready_km = 2.0f64;
+    let mut ahead_km = 3.0f64;
+    let mut ready_km = 1.0f64;
 
-    let mut args = std::env::args().skip(1);
+    // Support both "--opt value" and "--opt=value" (PowerShell quoting
+    // makes the = form much easier to pass over ssh).
+    let args = std::env::args().skip(1).flat_map(|a| {
+        let a = a.to_string();
+        match a.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => vec![k.to_string(), v.to_string()],
+            _ => vec![a],
+        }
+    });
+    let mut args = args.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--pack" => packs.push(PathBuf::from(args.next().expect("--pack value"))),

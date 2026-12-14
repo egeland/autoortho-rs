@@ -111,7 +111,7 @@ enum Commands {
         #[arg(long)]
         lon: f64,
         /// Radius of the flight area in kilometers
-        #[arg(long, default_value_t = 50.0)]
+        #[arg(long, default_value_t = 5.0)]
         radius_km: f64,
         /// Tile provider name (e.g. ARC, BI, GOOGLE)
         #[arg(long, default_value = "ARC")]
