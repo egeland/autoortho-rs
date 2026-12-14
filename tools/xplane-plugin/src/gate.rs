@@ -443,6 +443,65 @@ impl GateHost {
         surfaced
     }
 
+    /// Blocking hold: called from the PLANE_LOADED handler so X-Plane's
+    /// loading screen genuinely waits (flight-loop frames do NOT tick during
+    /// the load — the async tick path alone cannot hold it). Sends a query
+    /// every `poll_ms`, returns as soon as the daemon reports ready or
+    /// `hold_timeout_ms` is spent (fail-safe). Progress surfaces via `on_log`
+    /// at most once per 2 s.
+    pub fn block_until_released(&mut self, mut on_log: impl FnMut(&str)) -> GateAction {
+        use std::time::{Duration, Instant};
+        // Self-arming: the PLANE_LOADED handler calls this directly.
+        if self.gate.state() == GateState::Idle
+            && self.gate.on_plane_loaded(now_ms()) == GateAction::SendQuery
+        {
+            self.send_query();
+        }
+        let start = Instant::now();
+        let hold = Duration::from_millis(self.gate.config.hold_timeout_ms);
+        let poll = Duration::from_millis(self.gate.config.poll_ms);
+        let mut last_log = Instant::now() - Duration::from_secs(2);
+        let mut last_send = Instant::now() - poll;
+        let mut buf = [0u8; 64];
+        loop {
+            // Drain any pending replies (non-blocking).
+            loop {
+                match self.socket.recv_from(&mut buf) {
+                    Ok((n, _)) => {
+                        if let Some(reply) = parse_reply(&buf[..n]) {
+                            match self.gate.on_reply(now_ms(), reply) {
+                                GateAction::Release => {
+                                    on_log("gate: released — ground imagery ready");
+                                    return GateAction::Release;
+                                }
+                                GateAction::ShowProgress { done, total }
+                                    if last_log.elapsed() >= Duration::from_secs(2) =>
+                                {
+                                    on_log(&format!("gate: holding — tiles {done}/{total}"));
+                                    last_log = Instant::now();
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(_) => break,
+                }
+            }
+            if start.elapsed() >= hold {
+                on_log("gate: hold budget spent — releasing fail-safe");
+                // Force the terminal fail-safe state so later events no-op.
+                self.gate.tick(u64::MAX);
+                return GateAction::Release;
+            }
+            if last_send.elapsed() >= poll {
+                self.send_query();
+                last_send = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Should the caller log a ShowProgress action now? (First call logs,
     /// then at most one line per 2 s.)
     pub fn should_log_progress(&mut self, now_ms: u64) -> bool {
@@ -644,6 +703,84 @@ mod host_tests {
         );
         assert!(!host.should_log_progress(1000), "within 2s window");
         assert!(host.should_log_progress(2000));
+    }
+
+    #[test]
+    fn blocking_hold_releases_when_ready() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let daemon = FakeDaemon::new().expect("daemon bind");
+        let cfg = GateConfig {
+            poll_ms: 50,
+            query_timeout_ms: 50,
+            hold_timeout_ms: 60_000,
+        };
+        let mut host = GateHost::new(daemon.addr(), cfg).expect("host");
+
+        // Auto-responder: ready immediately.
+        let stop = Arc::new(AtomicBool::new(false));
+        let resp = daemon.socket.try_clone().expect("clone");
+        let stop2 = stop.clone();
+        let t = std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            while !stop2.load(Ordering::Relaxed) {
+                match resp.recv_from(&mut buf) {
+                    Ok((n, peer)) if &buf[..n] == &QUERY_PACKET[..] => {
+                        let _ = resp.send_to(b"AOR1 1 7 7\n", peer);
+                    }
+                    Ok(_) => {}
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let mut logs = Vec::new();
+        let sw = std::time::Instant::now();
+        let action = host.block_until_released(|l| logs.push(l.to_string()));
+        stop.store(true, Ordering::Relaxed);
+        let _ = t.join();
+        assert_eq!(action, GateAction::Release);
+        assert!(
+            sw.elapsed() < std::time::Duration::from_secs(2),
+            "ready daemon releases fast"
+        );
+        // An instant-ready daemon never surfaces "holding" (no progress);
+        // the release line must always be logged.
+        assert!(
+            logs.iter().any(|l| l.contains("released")),
+            "logs: {logs:?}"
+        );
+        assert_eq!(host.state(), GateState::Released);
+    }
+
+    #[test]
+    fn blocking_hold_fails_safe_on_silence() {
+        let daemon = FakeDaemon::new().expect("daemon bind"); // bound, never replies
+        let cfg = GateConfig {
+            poll_ms: 50,
+            query_timeout_ms: 50,
+            hold_timeout_ms: 400,
+        };
+        let mut host = GateHost::new(daemon.addr(), cfg).expect("host");
+
+        let mut logs = Vec::new();
+        let sw = std::time::Instant::now();
+        let action = host.block_until_released(|l| logs.push(l.to_string()));
+        assert_eq!(action, GateAction::Release);
+        assert!(
+            sw.elapsed() >= std::time::Duration::from_millis(400),
+            "must hold for the full budget"
+        );
+        assert!(
+            sw.elapsed() < std::time::Duration::from_secs(2),
+            "no longer than the budget"
+        );
+        assert!(logs.iter().any(|l| l.contains("fail-safe")));
+        assert_eq!(host.state(), GateState::Released);
     }
 
     #[test]

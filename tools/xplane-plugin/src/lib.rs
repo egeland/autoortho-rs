@@ -326,11 +326,15 @@ pub unsafe extern "C" fn XPluginDisable() {
 pub unsafe extern "C" fn XPluginReceiveMessage(from: c_int, msg: c_int, param: *mut c_void) {
     if msg == ffi::XPLM_MSG_PLANE_LOADED && param.is_null() {
         log(&format!(
-            "message 102 (XPLM_MSG_PLANE_LOADED) from {from}: spike armed, gate queried"
+            "message 102 (XPLM_MSG_PLANE_LOADED) from {from}: spike armed, gate holds load"
         ));
         spike().as_mut().map(Spike::on_plane_loaded);
+        // Block inside the message handler: X-Plane's loading screen waits
+        // until the daemon reports ground ready (or fail-safe budget spent).
+        // Flight-loop frames do not tick during the load, so the async tick
+        // path alone cannot hold it.
         if let Some(host) = gate().as_mut() {
-            let action = host.on_plane_loaded();
+            let action = host.block_until_released(log);
             log_gate_action(action, now_ms());
         }
     } else {
