@@ -220,15 +220,54 @@ pub fn encode_reply(status: GateStatus) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Position datagram from the gate plugin: `AOPOS <lat> <lon>\n` (mirrors
+/// tools/xplane-plugin gate.rs encode_position). Returns (lat, lon) or None
+/// for anything malformed.
+pub fn parse_position(bytes: &[u8]) -> Option<(f64, f64)> {
+    let rest = bytes.strip_prefix(b"AOPOS ")?;
+    let line = std::str::from_utf8(rest).ok()?;
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let (lat, lon) = line.split_once(' ')?;
+    let lat = lat.parse::<f64>().ok()?;
+    let lon = lon.parse::<f64>().ok()?;
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    Some((lat, lon))
+}
+
+/// Latest aircraft position, shared between the gate socket reader and the
+/// materialization worker's feed.
+pub type PositionStore = Arc<std::sync::Mutex<Option<(f64, f64)>>>;
+
+/// Position feed backed by a [`PositionStore`] the gate socket updates, with
+/// an optional fallback (the primary/departure area) before the first
+/// datagram arrives. Live position wins over the fallback.
+pub struct PosStoreFeed {
+    pub store: PositionStore,
+    pub fallback: Option<(f64, f64)>,
+}
+
+impl PositionFeed for PosStoreFeed {
+    fn position(&self) -> Option<(f64, f64)> {
+        match self.store.lock().ok().and_then(|s| *s) {
+            Some(pos) => Some(pos),
+            None => self.fallback,
+        }
+    }
+}
+
 /// Serve gate readiness queries until `shutdown` fires. Ignores any
 /// datagram that is not exactly the query packet.
-pub async fn serve_queries<F>(
+pub async fn serve_queries<F, G>(
     socket: Arc<UdpSocket>,
     status: F,
+    mut on_other: G,
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> std::io::Result<()>
 where
     F: Fn() -> GateStatus,
+    G: FnMut(&[u8]),
 {
     let mut buf = [0u8; 64];
     let mut shutdown = shutdown;
@@ -247,7 +286,7 @@ where
                     }
                 };
                 if &buf[..n] != GATE_QUERY_PACKET {
-                    debug!("ignoring non-query datagram from {peer}");
+                    on_other(&buf[..n]);
                     continue;
                 }
                 let reply = encode_reply(status());
@@ -507,6 +546,7 @@ mod tests {
                 done: 1,
                 total: 4,
             },
+            |_| {},
             shutdown_rx,
         ));
 
@@ -537,6 +577,81 @@ mod tests {
             .await
             .expect("server exits")
             .expect("server ok");
+    }
+
+    #[test]
+    fn parse_position_roundtrips_and_rejects_garbage() {
+        let bytes = b"AOPOS 36.084567 -115.153210\n";
+        let (lat, lon) = parse_position(bytes).expect("valid");
+        assert!((lat - 36.084_567).abs() < 1e-6);
+        assert!((lon + 115.153_21).abs() < 1e-6);
+        assert_eq!(
+            parse_position(b"AOQ1\n"),
+            None,
+            "gate query is not a position"
+        );
+        assert_eq!(
+            parse_position(b"AOPOS 91.0 0.0\n"),
+            None,
+            "lat out of range"
+        );
+        assert_eq!(parse_position(b"AOPOS junk\n"), None);
+    }
+
+    #[tokio::test]
+    async fn query_server_updates_position_store_from_aopos_datagrams() {
+        let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let socket = Arc::new(UdpSocket::bind(bind).await.unwrap());
+        let addr = socket.local_addr().unwrap();
+
+        let store: PositionStore = Arc::new(std::sync::Mutex::new(None));
+        let store2 = store.clone();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let server = tokio::spawn(serve_queries(
+            socket,
+            || GateStatus {
+                ready: false,
+                done: 0,
+                total: 0,
+            },
+            move |bytes| {
+                if let Some(pos) = parse_position(bytes) {
+                    *store2.lock().unwrap() = Some(pos);
+                }
+            },
+            shutdown_rx,
+        ));
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client
+            .send_to(b"AOPOS 36.084567 -115.153210\n", addr)
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        let feed = PosStoreFeed {
+            store: store.clone(),
+            fallback: Some((0.0, 0.0)),
+        };
+        let pos = feed.position().expect("position stored");
+        assert!((pos.0 - 36.084_567).abs() < 1e-6);
+        assert!((pos.1 + 115.153_21).abs() < 1e-6);
+
+        // Feed falls back when the store is still empty.
+        let empty: PositionStore = Arc::new(std::sync::Mutex::new(None));
+        let feed2 = PosStoreFeed {
+            store: empty.clone(),
+            fallback: Some((1.5, 2.5)),
+        };
+        assert_eq!(feed2.position(), Some((1.5, 2.5)));
+        let feed3 = PosStoreFeed {
+            store: empty,
+            fallback: None,
+        };
+        assert_eq!(feed3.position(), None);
+
+        shutdown_tx.send(true).unwrap();
+        let _ = server.await;
     }
 
     #[tokio::test]

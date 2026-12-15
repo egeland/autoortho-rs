@@ -14,10 +14,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     client
         .request_dataref(2, 0, "sim/flightmodel/position/latitude")
         .await?;
-    println!("subscribe sent, waiting up to 5s for values...");
-    match client.receive_response().await {
-        Ok(values) => println!("REPLY: {values:?}"),
-        Err(e) => println!("NO REPLY: {e:?}"),
+    println!("subscribe sent, waiting up to 10s for values...");
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.receive_response(),
+    )
+    .await
+    {
+        Ok(Ok(values)) => println!("REPLY: {values:?}"),
+        Ok(Err(e)) => println!("NO REPLY: {e:?}"),
+        Err(_) => println!("NO REPLY: 10s timeout"),
     }
     Ok(())
 }

@@ -784,6 +784,15 @@ mod host_tests {
     }
 
     #[test]
+    fn host_send_position_delivers_aopos_datagram() {
+        let mut daemon = FakeDaemon::new().expect("daemon bind");
+        let mut host = GateHost::new(daemon.addr(), GateConfig::default()).expect("host bind");
+        host.send_position(36.084_567, -115.153_21);
+        let got = wait_for(|| daemon.recv_query(), 1000);
+        assert_eq!(got.as_slice(), b"AOPOS 36.084567 -115.153210\n");
+    }
+
+    #[test]
     fn garbage_replies_are_treated_as_silence() {
         let mut daemon = FakeDaemon::new().expect("daemon bind");
         let cfg = GateConfig {
@@ -798,5 +807,101 @@ mod host_tests {
         // Garbage ignored; silence deadline eventually releases.
         assert_eq!(host.tick_at(100), GateAction::None);
         assert_eq!(host.tick_at(400), GateAction::Release);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Position reporting: the plugin reads the aircraft position via the XPLM SDK
+// and sends it to the streamer daemon over the same UDP channel as the gate
+// queries (RREF is broken on XP12.4.5-b1 — bead-2gq — so the SDK path is the
+// reliable position source).
+// ---------------------------------------------------------------------------
+
+/// Throttle + formatting for position datagrams. Pure logic; the host does
+/// the SDK reads and the socket send.
+pub struct PosReporter {
+    last_sent_ms: Option<u64>,
+    period_ms: u64,
+}
+
+impl PosReporter {
+    pub fn new(period_ms: u64) -> Self {
+        Self {
+            last_sent_ms: None,
+            period_ms,
+        }
+    }
+
+    /// Should a position datagram be sent now? (First call sends.)
+    pub fn due(&mut self, now_ms: u64) -> bool {
+        let due = match self.last_sent_ms {
+            None => true,
+            Some(t) => now_ms.saturating_sub(t) >= self.period_ms,
+        };
+        if due {
+            self.last_sent_ms = Some(now_ms);
+        }
+        due
+    }
+}
+
+/// Wire format sent to the daemon: `AOPOS <lat> <lon>\n` (6-decimal degrees).
+pub fn encode_position(lat: f64, lon: f64) -> Vec<u8> {
+    format!("AOPOS {lat:.6} {lon:.6}\n").into_bytes()
+}
+
+/// Parse a position datagram (daemon side). Mirrors [`encode_position`].
+pub fn parse_position(bytes: &[u8]) -> Option<(f64, f64)> {
+    let rest = bytes.strip_prefix(b"AOPOS ")?;
+    let line = std::str::from_utf8(rest).ok()?;
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let (lat, lon) = line.split_once(' ')?;
+    let lat = lat.parse::<f64>().ok()?;
+    let lon = lon.parse::<f64>().ok()?;
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    Some((lat, lon))
+}
+
+#[cfg(test)]
+mod pos_tests {
+    use super::*;
+
+    #[test]
+    fn pos_reporter_throttles_to_period() {
+        let mut r = PosReporter::new(1000);
+        assert!(r.due(0), "first call sends");
+        assert!(!r.due(999));
+        assert!(r.due(1000));
+        assert!(!r.due(1500));
+        assert!(r.due(2000));
+    }
+
+    #[test]
+    fn position_wire_format_roundtrips() {
+        let bytes = encode_position(36.084_567, -115.153_21);
+        assert_eq!(bytes, b"AOPOS 36.084567 -115.153210\n");
+        let (lat, lon) = parse_position(&bytes).expect("parse ok");
+        assert!((lat - 36.084_567).abs() < 1e-6);
+        assert!((lon + 115.153_21).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parse_position_rejects_garbage_and_out_of_range() {
+        assert_eq!(parse_position(b"AOQ1\n"), None);
+        assert_eq!(parse_position(b"AOPOS x y\n"), None);
+        assert_eq!(parse_position(b"AOPOS 91.0 0.0\n"), None);
+        assert_eq!(parse_position(b"AOPOS 0.0 -181.0\n"), None);
+        assert_eq!(parse_position(b"AOPOS 36.0"), None, "missing lon");
+    }
+}
+
+impl GateHost {
+    /// Send an aircraft-position datagram to the daemon (SDK position feed;
+    /// RREF is broken on XP12.4.5-b1 — bead-2gq — so the plugin reports
+    /// position over the gate channel instead).
+    pub fn send_position(&mut self, lat: f64, lon: f64) {
+        let _ = self.socket.send_to(&encode_position(lat, lon), self.daemon);
     }
 }

@@ -129,6 +129,8 @@ mod ffi {
             inRefcon: *mut c_void,
         );
         pub fn XPLMUnregisterFlightLoopCallback(inFlightLoop: FlightLoopFn, inRefcon: *mut c_void);
+        pub fn XPLMFindDataRef(inDataRefName: *const c_char) -> *mut c_void;
+        pub fn XPLMGetDatad(inDataRef: *mut c_void) -> f64;
     }
 }
 
@@ -146,6 +148,9 @@ fn log(msg: &str) {
 
 static SPIKE: Mutex<Option<Spike>> = Mutex::new(None);
 static GATE: Mutex<Option<GateHost>> = Mutex::new(None);
+static POS_REPORTER: Mutex<Option<gate::PosReporter>> = Mutex::new(None);
+static DR_LAT: Mutex<usize> = Mutex::new(0);
+static DR_LON: Mutex<usize> = Mutex::new(0);
 
 /// Default streamer daemon address; overridden via `AO_GATE_ADDR`.
 const DEFAULT_GATE_ADDR: &str = "127.0.0.1:4390";
@@ -203,6 +208,25 @@ extern "C" fn flight_loop(
     if let Some(host) = gate().as_mut() {
         let action = host.tick();
         log_gate_action(action, now_ms());
+        // Aircraft position -> daemon at 1 Hz (SDK read, no RREF — bead-2gq).
+        let send_pos = match POS_REPORTER.lock() {
+            Ok(mut r) => match r.as_mut() {
+                Some(reporter) => reporter.due(now_ms()),
+                None => false,
+            },
+            Err(_) => false,
+        };
+        if send_pos {
+            let lat_dr = DR_LAT.lock().map(|g| *g).unwrap_or(0);
+            let lon_dr = DR_LON.lock().map(|g| *g).unwrap_or(0);
+            if lat_dr != 0 && lon_dr != 0 {
+                let lat = unsafe { ffi::XPLMGetDatad(lat_dr as *mut c_void) };
+                let lon = unsafe { ffi::XPLMGetDatad(lon_dr as *mut c_void) };
+                if lat != 0.0 && lon != 0.0 {
+                    host.send_position(lat, lon);
+                }
+            }
+        }
     }
     let action = spike().as_mut().map(Spike::tick).unwrap_or(Action::None);
     match action {
@@ -277,6 +301,21 @@ fn start_gate() {
             Ok(host) => {
                 log(&format!("gate armed: streamer daemon at {a}"));
                 *gate() = Some(host);
+                // SDK position feed: locate the aircraft position datarefs.
+                let lat_name = CString::new("sim/flightmodel/position/latitude").ok();
+                let lon_name = CString::new("sim/flightmodel/position/longitude").ok();
+                if let (Some(la), Some(lo)) = (lat_name, lon_name) {
+                    let lat_dr = unsafe { ffi::XPLMFindDataRef(la.as_ptr()) } as usize;
+                    let lon_dr = unsafe { ffi::XPLMFindDataRef(lo.as_ptr()) } as usize;
+                    *DR_LAT.lock().unwrap() = lat_dr;
+                    *DR_LON.lock().unwrap() = lon_dr;
+                    if lat_dr != 0 && lon_dr != 0 {
+                        log("position feed armed (SDK datarefs found)");
+                        *POS_REPORTER.lock().unwrap() = Some(gate::PosReporter::new(1000));
+                    } else {
+                        log("position datarefs NOT found — position feed inactive");
+                    }
+                }
             }
             Err(e) => log(&format!("gate socket bind FAILED ({e}) — gate inactive")),
         },

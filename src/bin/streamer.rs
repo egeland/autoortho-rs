@@ -17,29 +17,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use autoortho_lib::streamer::{
-    GateStatus, PositionFeed, TrackerFeed, WorkQueue, load_packs, run_worker, serve_queries,
+    GateStatus, PositionFeed, WorkQueue, load_packs, run_worker, serve_queries,
     tile_is_materialized,
 };
 use autoortho_lib::tiles::tile_resolution::TileResolution;
 use autoortho_lib::xplane::traits::FlightDataTracker;
-
-/// Prefer live telemetry; fall back to the fixed primary area until the
-/// tracker reports a valid position (cold start, before X-Plane feeds RREF).
-struct FixedOrTrackerFeed {
-    tracker: Arc<dyn FlightDataTracker>,
-    fallback: (f64, f64),
-}
-
-impl PositionFeed for FixedOrTrackerFeed {
-    fn position(&self) -> Option<(f64, f64)> {
-        let d = self.tracker.get_flight_data();
-        if d.connected && d.data_valid {
-            Some((d.lat, d.lon))
-        } else {
-            Some(self.fallback)
-        }
-    }
-}
+use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -108,18 +91,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Gate query server: readiness over the current packs + position
     // (live telemetry wins; primary area is the cold-start fallback).
+    // Live aircraft position arrives as AOPOS datagrams from the gate
+    // plugin (SDK position feed; RREF is broken on XP12.4.5-b1 — bead-2gq).
+    let pos_store: autoortho_lib::streamer::PositionStore = Arc::new(std::sync::Mutex::new(None));
+
     let status_packs = pack_set.clone();
+    let status_pos = pos_store.clone();
+    let status_pos2 = pos_store.clone();
     let status_tracker = tracker.clone();
     let socket = Arc::new(tokio::net::UdpSocket::bind(gate_bind).await?);
     let server = tokio::spawn(serve_queries(
         socket,
         move || {
-            let d = status_tracker.get_flight_data();
-            let center = if d.connected && d.data_valid {
-                Some((d.lat, d.lon))
-            } else {
-                lat.zip(lon)
-            };
+            // Plugin position wins, then RREF telemetry, then primary area.
+            let plugin_pos = *status_pos.lock().unwrap();
+            let center = plugin_pos.or_else(|| {
+                let d = status_tracker.get_flight_data();
+                (d.connected && d.data_valid).then_some((d.lat, d.lon))
+            });
             match center {
                 Some(c) => {
                     let q = WorkQueue::new(&status_packs, c, ahead_km, ready_km);
@@ -132,22 +121,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             }
         },
+        move |bytes| {
+            if let Some(pos) = autoortho_lib::streamer::parse_position(bytes) {
+                info!("position update: ({:.4}, {:.4})", pos.0, pos.1);
+                *status_pos2.lock().unwrap() = Some(pos);
+            }
+        },
         shutdown_rx.clone(),
     ));
 
-    // Materialization worker.
+    // Materialization worker: position store (plugin feed) first, then the
+    // primary area fallback until the first datagram arrives.
     let source: Arc<TileResolution> = Arc::new(
         autoortho_lib::scenery::materialize::production_source(&provider)?,
     );
-    let feed: Arc<dyn PositionFeed> = match (lat, lon) {
-        (Some(la), Some(lo)) => Arc::new(FixedOrTrackerFeed {
-            tracker: tracker.clone(),
-            fallback: (la, lo),
-        }),
-        _ => Arc::new(TrackerFeed {
-            tracker: tracker.clone(),
-        }),
-    };
+    let feed: Arc<dyn PositionFeed> = Arc::new(autoortho_lib::streamer::PosStoreFeed {
+        store: pos_store.clone(),
+        fallback: lat.zip(lon),
+    });
     let worker = tokio::spawn(run_worker(
         source,
         pack_set,

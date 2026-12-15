@@ -22,16 +22,16 @@ pub struct XPlaneUdpClient {
 impl XPlaneUdpClient {
     /// Create a new UDP client connected to X-Plane
     pub async fn connect(remote_addr: SocketAddr) -> Result<Self, UdpError> {
-        // Bind to local address (use 0 to let OS choose)
+        // Bind to the wildcard address: a loopback-only bind cannot reach
+        // X-Plane when the sim's UDP listener is interface-bound (observed on
+        // XP12.4.5-b1: 49000 bound per-interface, silent on 127.0.0.1 sends).
         let local_addr: SocketAddr =
-            "127.0.0.1:0"
-                .parse()
-                .map_err(|e: std::net::AddrParseError| {
-                    UdpError::IoError(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        e.to_string(),
-                    ))
-                })?;
+            "0.0.0.0:0".parse().map_err(|e: std::net::AddrParseError| {
+                UdpError::IoError(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    e.to_string(),
+                ))
+            })?;
 
         let socket = UdpSocket::bind(local_addr).await?;
         socket.connect(remote_addr).await?;
