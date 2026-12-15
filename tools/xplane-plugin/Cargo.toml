@@ -9,3 +9,11 @@ publish = false
 name = "ao_spike"
 crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
+
+[[bin]]
+name = "rref_probe"
+path = "src/bin/rref_probe.rs"
+
+[dependencies]
+autoortho = { path = "../.." }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
