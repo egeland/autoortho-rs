@@ -360,6 +360,54 @@ pub fn write_placeholders(
     Ok(written)
 }
 
+/// Path of the single master placeholder file inside the pack.
+fn master_placeholder_path(pack_root: &Path) -> PathBuf {
+    pack_root.join("textures").join(".ao_placeholder.dds")
+}
+
+/// Cover EVERY tile in `tiles` with a placeholder via hardlinks to a single
+/// master file: near-zero extra disk, so a whole 876k-tile pack gets total
+/// coverage in one pass. X-Plane then never sees a missing DDS (the old
+/// mount always answered every read — this restores that guarantee for real
+/// files). Real fetches replace each tile's link individually via tmp+rename,
+/// leaving the other links (and the master) untouched.
+/// Returns the number of links created.
+pub fn ensure_placeholder_coverage(pack_root: &Path, tiles: &[PackTile]) -> std::io::Result<usize> {
+    let master = master_placeholder_path(pack_root);
+    if !master.exists() {
+        let dds = crate::pipeline::dds::build_fallback_dds(
+            PLACEHOLDER_SIZE,
+            PLACEHOLDER_SIZE,
+            crate::pipeline::dds::DdsFormat::BC3,
+            [66, 77, 55],
+        );
+        write_tile_atomic(&master, &dds)?;
+    }
+    let mut linked = 0;
+    for tile in tiles {
+        let path = match materialize_path(pack_root, tile.row, tile.col, "BI", tile.zoom) {
+            Ok(p) => p,
+            Err(e) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    e.to_string(),
+                ));
+            }
+        };
+        if path.exists() {
+            continue; // real tile or already-linked placeholder
+        }
+        match std::fs::hard_link(&master, &path) {
+            Ok(()) => linked += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Raced with a concurrent fill writing a real tile: fine.
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(linked)
+}
+
 /// Outcome of a prepare run.
 #[derive(Debug, PartialEq, Eq, Default)]
 pub struct PreparedArea {
@@ -942,6 +990,55 @@ mod tests {
         let summary = prepare_region(&src, &dir, &pack_tiles(&dir).unwrap(), &bbox, |_| {}).await;
         assert_eq!(summary.materialized, 1, "placeholder redone as real tile");
         assert_eq!(std::fs::read(&path).unwrap(), b"REAL-DATA");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn placeholder_coverage_hardlinks_whole_pack_and_survives_real_fetch() {
+        let dir = std::env::temp_dir().join(format!("ao_cov_{}", std::process::id()));
+        make_pack(&dir, &["3_1_BI16.ter", "3_2_BI16.ter", "9_9_BI16.ter"]);
+        let tiles = pack_tiles(&dir).unwrap();
+
+        let n = ensure_placeholder_coverage(&dir, &tiles).expect("coverage ok");
+        assert_eq!(n, 3, "all three tiles linked");
+        for t in &tiles {
+            let p = dir
+                .join("textures")
+                .join(dds_file_name(t.row, t.col, "BI", t.zoom));
+            assert!(p.exists(), "{} linked", p.display());
+            assert!(is_placeholder(&p));
+        }
+        // Master exists exactly once and is itself a placeholder.
+        assert!(is_placeholder(&dir.join("textures/.ao_placeholder.dds")));
+
+        // Idempotent: second run links nothing.
+        assert_eq!(ensure_placeholder_coverage(&dir, &tiles).unwrap(), 0);
+
+        // Real fetch replaces EACH tile's link individually (tmp+rename over
+        // the path); the master survives untouched.
+        let src = FakeSource::ok(b"REAL-DATA");
+        let summary =
+            prepare_region(&src, &dir, &tiles, &(-90.0, -180.0, 90.0, 180.0), |_| {}).await;
+        assert_eq!(
+            summary.materialized, 3,
+            "placeholders count as missing -> refetched"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("textures/3_1_BI16.dds")).unwrap(),
+            b"REAL-DATA"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("textures/3_2_BI16.dds")).unwrap(),
+            b"REAL-DATA"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("textures/9_9_BI16.dds")).unwrap(),
+            b"REAL-DATA"
+        );
+        assert!(
+            is_placeholder(&dir.join("textures/.ao_placeholder.dds")),
+            "master untouched"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

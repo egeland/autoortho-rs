@@ -109,6 +109,11 @@ enum Commands {
         /// of fetching (offline, instant; real fetches replace them later)
         #[arg(long, default_value_t = false)]
         placeholder_fill: bool,
+        /// Hardlink one master placeholder to EVERY tile in the pack
+        /// (whole-pack coverage, near-zero disk; real fetches replace links
+        /// individually as the aircraft visits them)
+        #[arg(long, default_value_t = false)]
+        cover_pack: bool,
     },
 }
 
@@ -149,6 +154,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             radius_km,
             provider,
             placeholder_fill,
+            cover_pack,
         } => {
             let rt = tokio::runtime::Runtime::new()?;
             return rt.block_on(run_prepare(
@@ -158,6 +164,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 radius_km,
                 &provider,
                 placeholder_fill,
+                cover_pack,
             ));
         }
         Commands::Run => {
@@ -353,6 +360,7 @@ async fn run_prepare(
     radius_km: f64,
     provider: &str,
     placeholder_fill: bool,
+    cover_pack: bool,
 ) -> Result<(), Box<dyn Error>> {
     use autoortho_lib::scenery::materialize::{
         LatLonBox, PackTile, pack_tiles, prepare_region, production_source, validate_dds,
@@ -392,6 +400,18 @@ async fn run_prepare(
     );
     if selected == 0 {
         println!("No pack tiles overlap the area — nothing to do.");
+        return Ok(());
+    }
+
+    if cover_pack {
+        use autoortho_lib::scenery::materialize::ensure_placeholder_coverage;
+        let started = std::time::Instant::now();
+        let n = ensure_placeholder_coverage(pack, &tiles)?;
+        println!(
+            "Linked {n} placeholder tiles (whole-pack coverage) in {:.1?} — real fetches replace links as the aircraft visits them.",
+            started.elapsed()
+        );
+        println!("Pack loadable anywhere — launch X-Plane without mounting AutoOrtho.");
         return Ok(());
     }
 
