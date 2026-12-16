@@ -107,7 +107,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let plugin_pos = *status_pos.lock().unwrap();
             let center = plugin_pos.or_else(|| {
                 let d = status_tracker.get_flight_data();
-                (d.connected && d.data_valid).then_some((d.lat, d.lon))
+                (d.connected && d.data_valid)
+                    .then_some((d.lat, d.lon))
+                    .or_else(|| lat.zip(lon))
             });
             match center {
                 Some(c) => {
