@@ -80,6 +80,39 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .into()
 }
 
+/// Packages chosen for a region via the filter input: whitespace/comma
+/// separated names. Empty = every package in the region.
+fn selected_packages(state: &AppState, region_id: &str) -> Vec<String> {
+    match &state.scenery.package_filter {
+        Some((id, text)) if id.as_str() == region_id => text
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                if s.ends_with(".zip") {
+                    s.to_string()
+                } else {
+                    format!("{s}.zip")
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn package_filter_input<'a>(
+    state: &'a AppState,
+    region: &'a crate::ui::state::SceneryRegionInfo,
+) -> iced::widget::text_input::TextInput<'a, Message> {
+    let (rid, value) = match &state.scenery.package_filter {
+        Some((id, text)) if id.as_str() == region.id => (id.clone(), text.clone()),
+        _ => (region.id.clone(), String::new()),
+    };
+    iced::widget::text_input("all packages — or filter e.g. z_na_08", &value)
+        .size(11)
+        .width(Length::Fill)
+        .on_input(move |t| Message::PackageFilterChanged(rid.clone(), t))
+}
+
 fn region_row<'a>(
     state: &'a AppState,
     region: &'a crate::ui::state::SceneryRegionInfo,
@@ -109,6 +142,8 @@ fn region_row<'a>(
             region.version, region.package_count
         ))
         .size(12),
+        // Package filter: install only the named packages (blank = all).
+        package_filter_input(state, region),
     ]
     .spacing(2)
     .width(Length::FillPortion(4))
@@ -172,6 +207,17 @@ fn region_row<'a>(
             .into()
         }
     } else if installed && !update_available {
+        let covering_this = state.scenery.covering.as_deref() == Some(region.id.as_str());
+        let cover_btn: Element<'a, Message> = if covering_this {
+            text("Covering pack (reads every .ter; 10-20 min)...")
+                .size(11)
+                .into()
+        } else {
+            button(text(format!("{} Cover pack", helpers::ICON_CHECK)).size(11))
+                .padding([4, 10])
+                .on_press(Message::CoverPack(region.id.clone()))
+                .into()
+        };
         row![
             button(
                 text(format!(
@@ -183,6 +229,7 @@ fn region_row<'a>(
             )
             .padding([5, 14])
             .style(button::success),
+            cover_btn,
             button(text(format!("{} Uninstall", helpers::ICON_TRASH)).size(11))
                 .padding([4, 10])
                 .style(button::danger)
@@ -203,7 +250,10 @@ fn region_row<'a>(
                 .size(12)
             )
             .padding([5, 12])
-            .on_press(Message::DownloadRegion(region.id.clone())),
+            .on_press(Message::DownloadRegion {
+                region: region.id.clone(),
+                packages: selected_packages(state, &region.id),
+            }),
             text(format!("have v{}", installed_ver.as_deref().unwrap_or("?"))).size(11),
             button(text(format!("{} Uninstall", helpers::ICON_TRASH)).size(11))
                 .padding([4, 10])
@@ -220,11 +270,12 @@ fn region_row<'a>(
         } else {
             format!("{} Download", helpers::ICON_CLOUD_DL)
         };
-        let mut actions = row![
-            button(text(dl_label).size(13))
-                .padding([5, 14])
-                .on_press(Message::DownloadRegion(region.id.clone())),
-        ]
+        let mut actions = row![button(text(dl_label).size(13)).padding([5, 14]).on_press(
+            Message::DownloadRegion {
+                region: region.id.clone(),
+                packages: selected_packages(state, &region.id),
+            }
+        ),]
         .spacing(8)
         .align_y(iced::Alignment::Center);
 

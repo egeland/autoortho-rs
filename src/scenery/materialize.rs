@@ -360,6 +360,86 @@ pub fn write_placeholders(
     Ok(written)
 }
 
+/// The DDS filename a `.ter` file references, from its
+/// `BASE_TEX_NOWRAP ../textures/<name>.dds` line. Authoritative — covers all
+/// .ter variants (water overlays, decals) whose FILENAMES don't parse as
+/// plain BI tiles (bead-ayx: `_BI18_water_overlay.ter` crashed X-Plane
+/// because filename-based enumeration skipped it).
+pub fn ter_referenced_dds(ter_path: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(ter_path).ok()?;
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("BASE_TEX_NOWRAP ") {
+            let p = rest.split_whitespace().next()?;
+            return Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+/// Whole-pack placeholder coverage driven by the .ter files themselves: for
+/// every `terrain/*.ter`, ensure the DDS it references exists (hardlink to a
+/// master placeholder when missing). Returns (links_created, parse_failures).
+pub fn cover_pack_from_ter_files(pack_root: &Path) -> std::io::Result<(usize, usize)> {
+    let terrain = pack_root.join("terrain");
+    let mut master_n = 0usize;
+    let mut links_on_master = 0usize;
+    let write_master = |n: usize| -> std::io::Result<PathBuf> {
+        let master = master_placeholder_path(pack_root, n);
+        if !master.exists() {
+            let dds = crate::pipeline::dds::build_fallback_dds(
+                PLACEHOLDER_SIZE,
+                PLACEHOLDER_SIZE,
+                crate::pipeline::dds::DdsFormat::BC3,
+                [66, 77, 55],
+            );
+            write_tile_atomic(&master, &dds)?;
+        }
+        Ok(master)
+    };
+    let mut master = write_master(0)?;
+    let mut linked = 0usize;
+    let mut unparsed = 0usize;
+    for entry in std::fs::read_dir(&terrain)? {
+        let entry = entry?;
+        let ter_path = entry.path();
+        if ter_path.extension().and_then(|e| e.to_str()) != Some("ter") {
+            continue;
+        }
+        let Some(dds_name) = ter_referenced_dds(&ter_path) else {
+            unparsed += 1;
+            continue;
+        };
+        let path = pack_root.join("textures").join(&dds_name);
+        if path.exists() {
+            continue; // real tile or already-linked placeholder
+        }
+        if links_on_master >= 1000 {
+            master_n += 1;
+            links_on_master = 0;
+            master = write_master(master_n)?;
+        }
+        match std::fs::hard_link(&master, &path) {
+            Ok(()) => {
+                linked += 1;
+                links_on_master += 1;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == std::io::ErrorKind::TooManyLinks => {
+                master_n += 1;
+                links_on_master = 0;
+                master = write_master(master_n)?;
+                std::fs::hard_link(&master, &path)?;
+                linked += 1;
+                links_on_master += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((linked, unparsed))
+}
+
 /// Path of the master placeholder file `n` inside the pack. NTFS caps
 /// hardlinks per file (~1024), so coverage shards across masters.
 fn master_placeholder_path(pack_root: &Path, n: usize) -> PathBuf {
@@ -1031,6 +1111,62 @@ mod tests {
         let summary = prepare_region(&src, &dir, &pack_tiles(&dir).unwrap(), &bbox, |_| {}).await;
         assert_eq!(summary.materialized, 1, "placeholder redone as real tile");
         assert_eq!(std::fs::read(&path).unwrap(), b"REAL-DATA");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ter_referenced_dds_reads_base_tex_line() {
+        let dir = std::env::temp_dir().join(format!("ao_ter_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ter = dir.join("104288_47776_BI18_water_overlay.ter");
+        std::fs::write(
+            &ter,
+            "A\n800\nTERRAIN\nBASE_TEX_NOWRAP ../textures/104288_47776_BI18.dds\nNO_ALPHA\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ter_referenced_dds(&ter).as_deref(),
+            Some("104288_47776_BI18.dds")
+        );
+        // No BASE_TEX_NOWRAP -> None.
+        let plain = dir.join("plain.ter");
+        std::fs::write(&plain, "A\n800\nTERRAIN\n").unwrap();
+        assert_eq!(ter_referenced_dds(&plain), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cover_pack_from_ter_files_covers_water_overlay_variants() {
+        let dir = std::env::temp_dir().join(format!("ao_covter_{}", std::process::id()));
+        let terrain = dir.join("terrain");
+        std::fs::create_dir_all(&terrain).unwrap();
+        // A normal BI18 tile and a water-overlay variant referencing the SAME DDS.
+        std::fs::write(
+            terrain.join("104288_47776_BI18.ter"),
+            "A\n800\nTERRAIN\nBASE_TEX_NOWRAP ../textures/104288_47776_BI18.dds\n",
+        )
+        .unwrap();
+        std::fs::write(
+            terrain.join("104288_47776_BI18_water_overlay.ter"),
+            "A\n800\nTERRAIN\nBASE_TEX_NOWRAP ../textures/104288_47776_BI18.dds\nNO_ALPHA\n",
+        )
+        .unwrap();
+        // A .ter whose DDS name does not parse from the filename.
+        std::fs::write(
+            terrain.join("999_999_BI16_decal.ter"),
+            "A\n800\nTERRAIN\nBASE_TEX_NOWRAP ../textures/decal_weird_name.dds\n",
+        )
+        .unwrap();
+
+        let (linked, unparsed) = cover_pack_from_ter_files(&dir).expect("coverage ok");
+        assert_eq!(linked, 2, "2 unique DDS names (both water .ter share one)");
+        assert_eq!(unparsed, 0);
+        assert!(dir.join("textures/104288_47776_BI18.dds").exists());
+        assert!(dir.join("textures/decal_weird_name.dds").exists());
+
+        // Idempotent.
+        let (linked2, _) = cover_pack_from_ter_files(&dir).unwrap();
+        assert_eq!(linked2, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

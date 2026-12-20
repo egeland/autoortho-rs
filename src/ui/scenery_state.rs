@@ -8,6 +8,13 @@
 
 /// Scenery region available for download (UI-friendly clone).
 #[derive(Debug, Clone)]
+pub struct PackageInfo {
+    /// Package filename (e.g. "z_na_08.zip")
+    pub filename: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct SceneryRegionInfo {
     pub id: String,
     pub name: String,
@@ -16,6 +23,8 @@ pub struct SceneryRegionInfo {
     pub total_size_bytes: u64,
     /// Whether partial .tmp download files exist for this region
     pub has_partial_download: bool,
+    /// The region's downloadable packages (for per-package install)
+    pub packages: Vec<PackageInfo>,
 }
 
 /// Installed scenery pack info (UI-friendly clone).
@@ -146,6 +155,11 @@ pub struct SceneryState {
     pub refreshing: bool,
     /// Active downloads: region_id → DownloadState
     pub downloading: std::collections::HashMap<String, DownloadState>,
+    /// Per-region package-filter text input: (region_id, filter text).
+    /// Empty/absent = install every package in the region.
+    pub package_filter: Option<(String, String)>,
+    /// Region currently getting whole-pack placeholder coverage (button busy).
+    pub covering: Option<String>,
 }
 
 impl Default for SceneryState {
@@ -165,6 +179,8 @@ impl SceneryState {
             status: None,
             refreshing: false,
             downloading: std::collections::HashMap::new(),
+            package_filter: None,
+            covering: None,
         }
     }
 
@@ -312,6 +328,7 @@ mod tests {
                 package_count: 10,
                 total_size_bytes: 1_000_000_000,
                 has_partial_download: false,
+                packages: vec![],
             },
             SceneryRegionInfo {
                 id: "eu".to_string(),
@@ -320,6 +337,7 @@ mod tests {
                 package_count: 8,
                 total_size_bytes: 800_000_000,
                 has_partial_download: true,
+                packages: vec![],
             },
         ];
 

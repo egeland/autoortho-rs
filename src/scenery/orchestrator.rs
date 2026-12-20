@@ -75,6 +75,14 @@ pub async fn fetch_regions_and_installed(
             package_count: r.packages.len(),
             total_size_bytes: r.packages.iter().map(|p| p.size_bytes).sum(),
             has_partial_download: installer::has_partial_downloads(dl_path, &r.id),
+            packages: r
+                .packages
+                .iter()
+                .map(|p| crate::ui::scenery_state::PackageInfo {
+                    filename: p.filename.clone(),
+                    size_bytes: p.size_bytes,
+                })
+                .collect(),
         })
         .collect();
 

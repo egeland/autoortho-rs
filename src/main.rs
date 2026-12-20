@@ -458,6 +458,19 @@ async fn run_prepare(
     if radius_km <= 0.0 {
         return Err("radius_km must be positive".into());
     }
+
+    if cover_pack {
+        use autoortho_lib::scenery::materialize::cover_pack_from_ter_files;
+        let started = std::time::Instant::now();
+        let (linked, unparsed) = cover_pack_from_ter_files(pack)?;
+        println!(
+            "Linked {linked} placeholder tiles from .ter references ({unparsed} unparseable .ter files) in {:.1?} — real fetches replace links as the aircraft visits them.",
+            started.elapsed()
+        );
+        println!("Pack loadable anywhere — launch X-Plane without mounting AutoOrtho.");
+        return Ok(());
+    }
+
     let tiles: Vec<PackTile> = pack_tiles(pack)?;
     if tiles.is_empty() {
         return Err(format!(
@@ -489,18 +502,6 @@ async fn run_prepare(
     );
     if selected == 0 {
         println!("No pack tiles overlap the area — nothing to do.");
-        return Ok(());
-    }
-
-    if cover_pack {
-        use autoortho_lib::scenery::materialize::ensure_placeholder_coverage;
-        let started = std::time::Instant::now();
-        let n = ensure_placeholder_coverage(pack, &tiles)?;
-        println!(
-            "Linked {n} placeholder tiles (whole-pack coverage) in {:.1?} — real fetches replace links as the aircraft visits them.",
-            started.elapsed()
-        );
-        println!("Pack loadable anywhere — launch X-Plane without mounting AutoOrtho.");
         return Ok(());
     }
 

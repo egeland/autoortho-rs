@@ -99,10 +99,17 @@ pub enum Message {
     RefreshAvailableRegions,
     RegionsLoaded(Vec<state::SceneryRegionInfo>),
     RegionsLoadFailed(String),
-    DownloadRegion(String),           // region ID
-    CancelDownload(String),           // region ID
-    CleanRegionDownloads(String),     // region ID — delete all files to allow fresh install
-    UninstallRegion(String),          // region ID
+    DownloadRegion {
+        region: String,
+        /// Package filename filter (empty = all packages in the region)
+        packages: Vec<String>,
+    }, // region ID + optional package filter
+    PackageFilterChanged(String, String), // (region id, filter text)
+    CancelDownload(String),               // region ID
+    CleanRegionDownloads(String),         // region ID — delete all files to allow fresh install
+    UninstallRegion(String),              // region ID
+    CoverPack(String),                    // region ID: link placeholders for every .ter
+    CoverPackDone(String, Result<String, String>),
     DownloadComplete(String, String), // (region_id, status message)
     DownloadFailed(String, String),   // (region_id, error message)
 
@@ -379,8 +386,11 @@ impl AutoOrthoApp {
             }
             Message::RegionsLoaded(regions) => handlers::handle_regions_loaded(self, regions),
             Message::RegionsLoadFailed(err) => handlers::handle_regions_load_failed(self, err),
-            Message::DownloadRegion(region_id) => {
-                return handlers::handle_download_region(self, region_id);
+            Message::DownloadRegion { region, packages } => {
+                return handlers::handle_download_region(self, region, packages);
+            }
+            Message::PackageFilterChanged(region_id, text) => {
+                handlers::handle_package_filter_changed(self, region_id, text);
             }
             Message::CancelDownload(region_id) => handlers::handle_cancel_download(self, region_id),
             Message::CleanRegionDownloads(region_id) => {
@@ -388,6 +398,12 @@ impl AutoOrthoApp {
             }
             Message::UninstallRegion(region_id) => {
                 handlers::handle_uninstall_region(self, region_id)
+            }
+            Message::CoverPack(region_id) => {
+                return handlers::handle_cover_pack(self, region_id);
+            }
+            Message::CoverPackDone(region_id, result) => {
+                handlers::handle_cover_pack_done(self, region_id, result);
             }
             Message::DownloadComplete(region_id, msg) => {
                 handlers::handle_download_complete(self, region_id, msg)

@@ -211,8 +211,9 @@ pub use prefetch::{
     handle_prefetch_progress, handle_prefetch_route, handle_stop_prefetch,
 };
 pub use scenery::{
-    handle_cancel_download, handle_clean_region_downloads, handle_download_complete,
-    handle_download_failed, handle_download_region, handle_refresh_available_regions,
+    handle_cancel_download, handle_clean_region_downloads, handle_cover_pack,
+    handle_cover_pack_done, handle_download_complete, handle_download_failed,
+    handle_download_region, handle_package_filter_changed, handle_refresh_available_regions,
     handle_regions_load_failed, handle_regions_loaded, handle_uninstall_region,
 };
 pub use services::{

@@ -60,23 +60,43 @@ pub fn handle_regions_load_failed(app: &mut AutoOrthoApp, err: String) {
     app.state.scenery.status = Some(format!("Error: {}", err));
 }
 
-pub fn handle_download_region(app: &mut AutoOrthoApp, region_id: String) -> Task<Message> {
-    let total_bytes = app
+pub fn handle_download_region(
+    app: &mut AutoOrthoApp,
+    region_id: String,
+    packages: Vec<String>,
+) -> Task<Message> {
+    // Package filter: empty = whole region; otherwise only named packages
+    // (sizes recomputed so the progress bar reflects the selection).
+    let region_info = app
         .state
         .scenery
         .available_regions
         .iter()
         .find(|r| r.id == region_id)
-        .map(|r| r.total_size_bytes)
-        .unwrap_or(0);
-    let files_total = app
-        .state
-        .scenery
-        .available_regions
-        .iter()
-        .find(|r| r.id == region_id)
-        .map(|r| r.package_count as u32)
-        .unwrap_or(0);
+        .cloned();
+    let (total_bytes, files_total, pkg_names) = match &region_info {
+        Some(r) if packages.is_empty() => (
+            r.total_size_bytes,
+            r.package_count as u32,
+            r.packages
+                .iter()
+                .map(|p| p.filename.clone())
+                .collect::<Vec<_>>(),
+        ),
+        Some(r) => {
+            let selected: Vec<_> = r
+                .packages
+                .iter()
+                .filter(|p| packages.iter().any(|n| n == &p.filename))
+                .collect();
+            (
+                selected.iter().map(|p| p.size_bytes).sum(),
+                selected.len() as u32,
+                selected.iter().map(|p| p.filename.clone()).collect(),
+            )
+        }
+        None => (0, 0, vec![]),
+    };
 
     let cancel = tokio_util::sync::CancellationToken::new();
     let dl_state = state::DownloadState {
@@ -108,8 +128,9 @@ pub fn handle_download_region(app: &mut AutoOrthoApp, region_id: String) -> Task
     let rt = app.runtime.clone();
 
     rt.spawn(async move {
-        let result = crate::scenery::orchestrator::download_and_install_region(
+        let result = crate::scenery::orchestrator::download_and_install_packages(
             &rid,
+            &pkg_names,
             &download_dir,
             &data_dir,
             &crate::scenery::orchestrator::DownloadProgress {
@@ -198,7 +219,28 @@ pub fn handle_uninstall_region(app: &mut AutoOrthoApp, region_id: String) {
 
 pub fn handle_download_complete(app: &mut AutoOrthoApp, region_id: String, msg: String) {
     app.state.scenery.downloading.remove(&region_id);
-    app.state.scenery.status = Some(msg);
+    app.state.scenery.status = Some(msg.clone());
+
+    // Real-files backend wiring: junction the installed pack into Custom
+    // Scenery + register it in scenery_packs.ini (the mount did this
+    // implicitly; without it X-Plane never sees the installed pack).
+    let xplane_dir = std::path::Path::new(&app.state.config.xplane_path);
+    if !app.state.config.xplane_path.is_empty() {
+        let data_scenery = crate::scenery::paths::scenery_data_dir(&app.state.config.cache_dir);
+        match crate::scenery::orchestrator::link_region_into_xplane(
+            &region_id,
+            &data_scenery,
+            xplane_dir,
+        ) {
+            Ok(link_msg) => {
+                app.state.scenery.status = Some(format!("{msg}; {link_msg}"));
+            }
+            Err(e) => {
+                app.state.scenery.status = Some(format!("{msg}; linking FAILED: {e}"));
+            }
+        }
+    }
+
     let packs = crate::scenery::installer::list_installed_packs(std::path::Path::new(
         &app.state.scenery.data_dir,
     ));
@@ -210,6 +252,62 @@ pub fn handle_download_complete(app: &mut AutoOrthoApp, region_id: String, msg: 
             version: p.ver,
         })
         .collect();
+}
+
+/// Whole-pack placeholder coverage for an installed pack: hardlink one
+/// master placeholder per ~1000 tiles so X-Plane never sees a missing DDS.
+/// Runs in a blocking thread (1.3M .ter reads); completion via CoverPackDone.
+pub fn handle_cover_pack(app: &mut AutoOrthoApp, region_id: String) -> Task<Message> {
+    if app.state.scenery.covering.is_some() {
+        return Task::none();
+    }
+    let pack_dir = crate::scenery::paths::scenery_data_dir(&app.state.config.cache_dir)
+        .join(format!("z_ao_{region_id}"));
+    if !pack_dir.exists() {
+        app.state.scenery.status =
+            Some(format!("Installed pack not found: {}", pack_dir.display()));
+        return Task::none();
+    }
+    app.state.scenery.covering = Some(region_id.clone());
+    app.state.scenery.status = Some(format!(
+        "Covering pack {region_id} with placeholders (this reads every .ter file; may take ~10-20 min)..."
+    ));
+
+    let rid = region_id.clone();
+    Task::perform(
+        async move {
+            let joined = tokio::task::spawn_blocking(move || {
+                crate::scenery::materialize::cover_pack_from_ter_files(&pack_dir)
+            });
+            match joined.await {
+                Ok(Ok((linked, unparsed))) => (
+                    rid,
+                    Ok(format!(
+                        "Linked {linked} placeholders ({unparsed} unparseable .ter)"
+                    )),
+                ),
+                Ok(Err(e)) => (rid, Err(format!("cover failed: {e}"))),
+                Err(e) => (rid, Err(format!("cover task failed: {e}"))),
+            }
+        },
+        |(rid, result)| Message::CoverPackDone(rid, result),
+    )
+}
+
+pub fn handle_cover_pack_done(
+    app: &mut AutoOrthoApp,
+    _region_id: String,
+    result: Result<String, String>,
+) {
+    app.state.scenery.covering = None;
+    match result {
+        Ok(msg) => app.state.scenery.status = Some(msg),
+        Err(e) => app.state.scenery.status = Some(format!("Error: {e}")),
+    }
+}
+
+pub fn handle_package_filter_changed(app: &mut AutoOrthoApp, region_id: String, text: String) {
+    app.state.scenery.package_filter = Some((region_id, text));
 }
 
 pub fn handle_download_failed(app: &mut AutoOrthoApp, region_id: String, err: String) {
