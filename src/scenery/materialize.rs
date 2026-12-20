@@ -439,7 +439,7 @@ fn ensure_placeholder_coverage_with_cap(
                 master_n += 1;
                 links_on_master = 0;
                 write_master_placeholder(pack_root, master_n)?;
-                std::fs::hard_link(&master_placeholder_path(pack_root, master_n), &path)?;
+                std::fs::hard_link(master_placeholder_path(pack_root, master_n), &path)?;
                 linked += 1;
                 links_on_master += 1;
             }
