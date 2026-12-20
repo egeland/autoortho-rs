@@ -115,6 +115,21 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         cover_pack: bool,
     },
+    /// Download + install a scenery region (or selected packages) from the
+    /// autoortho-scenery catalog, and link it into X-Plane for the
+    /// real-files backend
+    SceneryInstall {
+        /// Region id (na, eur, sa, ...)
+        #[arg(long, default_value = "na")]
+        region: String,
+        /// Specific package filenames to install (e.g. z_na_08.zip).
+        /// Repeatable; omit to install the whole region.
+        #[arg(long = "package")]
+        packages: Vec<String>,
+        /// X-Plane root directory (for Custom Scenery linking)
+        #[arg(long)]
+        xplane: PathBuf,
+    },
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -146,6 +161,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             let provider_name = provider.as_deref().unwrap_or("ARC");
             let rt = tokio::runtime::Runtime::new()?;
             return rt.block_on(test_tile_generation(provider_name));
+        }
+        Commands::SceneryInstall {
+            region,
+            packages,
+            xplane,
+        } => {
+            let rt = tokio::runtime::Runtime::new()?;
+            return rt.block_on(run_scenery_install(&region, &packages, &xplane, &config));
         }
         Commands::Prepare {
             pack,
@@ -348,6 +371,72 @@ async fn test_tile_generation(provider_name: &str) -> Result<(), Box<dyn Error>>
     println!();
     println!("=== Test complete ===");
 
+    Ok(())
+}
+
+/// Download + install scenery packages and link them into X-Plane for the
+/// real-files backend (replaces the mount-era install flow).
+async fn run_scenery_install(
+    region: &str,
+    packages: &[String],
+    xplane: &Path,
+    config: &AutoOrthoConfig,
+) -> Result<(), Box<dyn Error>> {
+    use autoortho_lib::scenery::orchestrator::{
+        DownloadProgress, download_and_install_packages, link_region_into_xplane,
+    };
+    use autoortho_lib::scenery::paths::scenery_data_dir;
+
+    let download_dir = std::path::Path::new(&config.cache_dir)
+        .join("downloads")
+        .to_string_lossy()
+        .into_owned();
+    let data_dir = scenery_data_dir(&config.cache_dir)
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(&download_dir)?;
+
+    let progress = DownloadProgress::new();
+    let progress_task = {
+        let cancel = progress.cancel.clone();
+        let bytes = progress.bytes_downloaded.clone();
+        let current = progress.current_file.clone();
+        tokio::spawn(async move {
+            let mut last = 0u64;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let b = bytes.load(std::sync::atomic::Ordering::Relaxed);
+                if b > last {
+                    println!(
+                        "  downloading {} ({} MB)",
+                        current.lock(),
+                        b / (1024 * 1024)
+                    );
+                    last = b;
+                }
+            }
+        })
+    };
+
+    println!(
+        "Installing region '{region}' ({} package filter) ...",
+        if packages.is_empty() { "no" } else { "with" }
+    );
+    let msg = download_and_install_packages(region, packages, &download_dir, &data_dir, &progress)
+        .await?;
+    progress_task.abort();
+    println!("{msg}");
+
+    let data_scenery = scenery_data_dir(&config.cache_dir);
+    let link_msg = link_region_into_xplane(region, &data_scenery, xplane)?;
+    println!("{link_msg}");
+    println!(
+        "Installed packs are in {} — run 'autoortho prepare --pack <pack> --cover-pack' for total coverage.",
+        data_scenery.display()
+    );
     Ok(())
 }
 

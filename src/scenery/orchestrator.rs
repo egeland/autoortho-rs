@@ -102,6 +102,19 @@ pub async fn download_and_install_region(
     data_dir: &str,
     progress: &DownloadProgress,
 ) -> Result<String, String> {
+    download_and_install_packages(region_id, &[], download_dir, data_dir, progress).await
+}
+
+/// Download + install a region, optionally restricted to named packages
+/// (e.g. ["z_na_08"]) so the user can install only the area they fly.
+/// An empty slice installs every package in the region.
+pub async fn download_and_install_packages(
+    region_id: &str,
+    packages: &[String],
+    download_dir: &str,
+    data_dir: &str,
+    progress: &DownloadProgress,
+) -> Result<String, String> {
     // Discover to get download URLs
     let regions = discovery::discover_regions()
         .await
@@ -121,6 +134,9 @@ pub async fn download_and_install_region(
     let mut unverified = 0u32;
 
     for package in &region.packages {
+        if !packages.is_empty() && !packages.contains(&package.filename) {
+            continue;
+        }
         if progress.cancel.is_cancelled() {
             return Err("Cancelled".to_string());
         }
@@ -229,6 +245,60 @@ pub async fn download_and_install_region(
         region.version,
         region.packages.len(),
         verify_msg
+    ))
+}
+
+/// Wire an installed region into X-Plane for the real-files backend: junction
+/// `<Custom Scenery>/z_ao_<region>` -> `<data>/scenery/z_ao_<region>` and
+/// append the pack to scenery_packs.ini (end of file — ortho packs sit below
+/// airports/landmarks). Idempotent. Windows junctions need no admin rights.
+pub fn link_region_into_xplane(
+    region_id: &str,
+    data_scenery_dir: &Path,
+    xplane_dir: &Path,
+) -> Result<String, String> {
+    let source = data_scenery_dir.join(format!("z_ao_{region_id}"));
+    if !source.exists() {
+        return Err(format!("installed pack not found: {}", source.display()));
+    }
+    let target = xplane_dir
+        .join("Custom Scenery")
+        .join(format!("z_ao_{region_id}"));
+    if !target.exists() {
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&target)
+                .arg(&source)
+                .output()
+                .map_err(|e| format!("junction spawn failed: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "junction failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            std::os::unix::fs::symlink(&source, &target)
+                .map_err(|e| format!("symlink failed: {e}"))?;
+        }
+    }
+    crate::scenery::packs_ini::ensure_pack_entry(
+        xplane_dir,
+        &format!(
+            "Custom Scenery/{}",
+            target.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        true,
+    )
+    .map_err(|e| format!("scenery_packs.ini update failed: {e}"))?;
+    Ok(format!(
+        "linked {} -> {}",
+        target.display(),
+        source.display()
     ))
 }
 
