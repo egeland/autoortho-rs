@@ -787,9 +787,9 @@ mod host_tests {
     fn host_send_position_delivers_aopos_datagram() {
         let mut daemon = FakeDaemon::new().expect("daemon bind");
         let mut host = GateHost::new(daemon.addr(), GateConfig::default()).expect("host bind");
-        host.send_position(36.084_567, -115.153_21);
+        host.send_position(36.084_567, -115.153_21, 62.5, 92.0);
         let got = wait_for(|| daemon.recv_query(), 1000);
-        assert_eq!(got.as_slice(), b"AOPOS 36.084567 -115.153210\n");
+        assert_eq!(got.as_slice(), b"AOPOS 36.084567 -115.153210 62.5 92.0\n");
     }
 
     #[test]
@@ -845,23 +845,46 @@ impl PosReporter {
     }
 }
 
-/// Wire format sent to the daemon: `AOPOS <lat> <lon>\n` (6-decimal degrees).
-pub fn encode_position(lat: f64, lon: f64) -> Vec<u8> {
-    format!("AOPOS {lat:.6} {lon:.6}\n").into_bytes()
+/// Wire format sent to the daemon: `AOPOS <lat> <lon> <gs_mps> <track_deg>\n`
+/// (6-decimal degrees; gs in m/s, track in degrees true). The daemon derives
+/// the path ahead from speed+track (orthostudio-xp's rings model).
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct PosPacket {
+    pub lat: f64,
+    pub lon: f64,
+    pub gs_mps: f32,
+    pub track_deg: f32,
+}
+
+pub fn encode_position(lat: f64, lon: f64, gs_mps: f32, track_deg: f32) -> Vec<u8> {
+    format!("AOPOS {lat:.6} {lon:.6} {gs_mps:.1} {track_deg:.1}\n").into_bytes()
 }
 
 /// Parse a position datagram (daemon side). Mirrors [`encode_position`].
-pub fn parse_position(bytes: &[u8]) -> Option<(f64, f64)> {
+pub fn parse_position(bytes: &[u8]) -> Option<PosPacket> {
     let rest = bytes.strip_prefix(b"AOPOS ")?;
     let line = std::str::from_utf8(rest).ok()?;
     let line = line.strip_suffix('\n').unwrap_or(line);
-    let (lat, lon) = line.split_once(' ')?;
-    let lat = lat.parse::<f64>().ok()?;
-    let lon = lon.parse::<f64>().ok()?;
+    let mut parts = line.split_ascii_whitespace();
+    let lat = parts.next()?.parse::<f64>().ok()?;
+    let lon = parts.next()?.parse::<f64>().ok()?;
+    let gs = parts.next()?.parse::<f32>().ok()?;
+    let track = parts.next()?.parse::<f32>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
     if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
         return None;
     }
-    Some((lat, lon))
+    if !(-5.0..=500.0).contains(&gs) || !(0.0..=360.0).contains(&track) {
+        return None;
+    }
+    Some(PosPacket {
+        lat,
+        lon,
+        gs_mps: gs,
+        track_deg: track,
+    })
 }
 
 #[cfg(test)]
@@ -880,20 +903,32 @@ mod pos_tests {
 
     #[test]
     fn position_wire_format_roundtrips() {
-        let bytes = encode_position(36.084_567, -115.153_21);
-        assert_eq!(bytes, b"AOPOS 36.084567 -115.153210\n");
-        let (lat, lon) = parse_position(&bytes).expect("parse ok");
-        assert!((lat - 36.084_567).abs() < 1e-6);
-        assert!((lon + 115.153_21).abs() < 1e-6);
+        let bytes = encode_position(36.084_567, -115.153_21, 62.5, 92.0);
+        assert_eq!(bytes, b"AOPOS 36.084567 -115.153210 62.5 92.0\n");
+        let p = parse_position(&bytes).expect("parse ok");
+        assert!((p.lat - 36.084_567).abs() < 1e-6);
+        assert!((p.lon + 115.153_21).abs() < 1e-6);
+        assert!((p.gs_mps - 62.5).abs() < 1e-3);
+        assert!((p.track_deg - 92.0).abs() < 1e-3);
     }
 
     #[test]
     fn parse_position_rejects_garbage_and_out_of_range() {
         assert_eq!(parse_position(b"AOQ1\n"), None);
-        assert_eq!(parse_position(b"AOPOS x y\n"), None);
-        assert_eq!(parse_position(b"AOPOS 91.0 0.0\n"), None);
-        assert_eq!(parse_position(b"AOPOS 0.0 -181.0\n"), None);
-        assert_eq!(parse_position(b"AOPOS 36.0"), None, "missing lon");
+        assert_eq!(parse_position(b"AOPOS x y 1 1\n"), None);
+        assert_eq!(parse_position(b"AOPOS 91.0 0.0 1 1\n"), None);
+        assert_eq!(parse_position(b"AOPOS 0.0 -181.0 1 1\n"), None);
+        assert_eq!(parse_position(b"AOPOS 36.0\n"), None, "missing fields");
+        assert_eq!(
+            parse_position(b"AOPOS 36.0 -115.0 1 1 5\n"),
+            None,
+            "extra field"
+        );
+        assert_eq!(
+            parse_position(b"AOPOS 36.0 -115.0 -10 90\n"),
+            None,
+            "gs out of range"
+        );
     }
 }
 
@@ -901,7 +936,9 @@ impl GateHost {
     /// Send an aircraft-position datagram to the daemon (SDK position feed;
     /// RREF is broken on XP12.4.5-b1 — bead-2gq — so the plugin reports
     /// position over the gate channel instead).
-    pub fn send_position(&mut self, lat: f64, lon: f64) {
-        let _ = self.socket.send_to(&encode_position(lat, lon), self.daemon);
+    pub fn send_position(&mut self, lat: f64, lon: f64, gs_mps: f32, track_deg: f32) {
+        let _ = self
+            .socket
+            .send_to(&encode_position(lat, lon, gs_mps, track_deg), self.daemon);
     }
 }

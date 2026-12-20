@@ -131,6 +131,7 @@ mod ffi {
         pub fn XPLMUnregisterFlightLoopCallback(inFlightLoop: FlightLoopFn, inRefcon: *mut c_void);
         pub fn XPLMFindDataRef(inDataRefName: *const c_char) -> *mut c_void;
         pub fn XPLMGetDatad(inDataRef: *mut c_void) -> f64;
+        pub fn XPLMGetDataf(inDataRef: *mut c_void) -> f32;
     }
 }
 
@@ -151,6 +152,8 @@ static GATE: Mutex<Option<GateHost>> = Mutex::new(None);
 static POS_REPORTER: Mutex<Option<gate::PosReporter>> = Mutex::new(None);
 static DR_LAT: Mutex<usize> = Mutex::new(0);
 static DR_LON: Mutex<usize> = Mutex::new(0);
+static DR_GS: Mutex<usize> = Mutex::new(0);
+static DR_TRACK: Mutex<usize> = Mutex::new(0);
 
 /// Default streamer daemon address; overridden via `AO_GATE_ADDR`.
 const DEFAULT_GATE_ADDR: &str = "127.0.0.1:4390";
@@ -219,11 +222,15 @@ extern "C" fn flight_loop(
         if send_pos {
             let lat_dr = DR_LAT.lock().map(|g| *g).unwrap_or(0);
             let lon_dr = DR_LON.lock().map(|g| *g).unwrap_or(0);
-            if lat_dr != 0 && lon_dr != 0 {
+            let gs_dr = DR_GS.lock().map(|g| *g).unwrap_or(0);
+            let trk_dr = DR_TRACK.lock().map(|g| *g).unwrap_or(0);
+            if lat_dr != 0 && lon_dr != 0 && gs_dr != 0 && trk_dr != 0 {
                 let lat = unsafe { ffi::XPLMGetDatad(lat_dr as *mut c_void) };
                 let lon = unsafe { ffi::XPLMGetDatad(lon_dr as *mut c_void) };
                 if lat != 0.0 && lon != 0.0 {
-                    host.send_position(lat, lon);
+                    let gs = unsafe { ffi::XPLMGetDataf(gs_dr as *mut c_void) };
+                    let trk = unsafe { ffi::XPLMGetDataf(trk_dr as *mut c_void) };
+                    host.send_position(lat, lon, gs, trk);
                 }
             }
         }
@@ -302,19 +309,29 @@ fn start_gate() {
                 log(&format!("gate armed: streamer daemon at {a}"));
                 *gate() = Some(host);
                 // SDK position feed: locate the aircraft position datarefs.
-                let lat_name = CString::new("sim/flightmodel/position/latitude").ok();
-                let lon_name = CString::new("sim/flightmodel/position/longitude").ok();
-                if let (Some(la), Some(lo)) = (lat_name, lon_name) {
-                    let lat_dr = unsafe { ffi::XPLMFindDataRef(la.as_ptr()) } as usize;
-                    let lon_dr = unsafe { ffi::XPLMFindDataRef(lo.as_ptr()) } as usize;
-                    *DR_LAT.lock().unwrap() = lat_dr;
-                    *DR_LON.lock().unwrap() = lon_dr;
-                    if lat_dr != 0 && lon_dr != 0 {
-                        log("position feed armed (SDK datarefs found)");
-                        *POS_REPORTER.lock().unwrap() = Some(gate::PosReporter::new(1000));
-                    } else {
-                        log("position datarefs NOT found — position feed inactive");
+                let names = [
+                    ("sim/flightmodel/position/latitude", &DR_LAT),
+                    ("sim/flightmodel/position/longitude", &DR_LON),
+                    ("sim/flightmodel/position/groundspeed", &DR_GS),
+                    ("sim/flightmodel/position/track", &DR_TRACK),
+                ];
+                let mut all_found = true;
+                for (name, slot) in names {
+                    let cname = CString::new(name).ok();
+                    let dr = cname
+                        .map(|c| unsafe { ffi::XPLMFindDataRef(c.as_ptr()) } as usize)
+                        .unwrap_or(0);
+                    *slot.lock().unwrap() = dr;
+                    if dr == 0 {
+                        all_found = false;
+                        log(&format!("position dataref NOT found: {name}"));
                     }
+                }
+                if all_found {
+                    log("position feed armed (SDK datarefs found)");
+                    *POS_REPORTER.lock().unwrap() = Some(gate::PosReporter::new(1000));
+                } else {
+                    log("position feed inactive (missing datarefs)");
                 }
             }
             Err(e) => log(&format!("gate socket bind FAILED ({e}) — gate inactive")),

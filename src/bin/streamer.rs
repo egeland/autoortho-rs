@@ -17,8 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use autoortho_lib::streamer::{
-    GateStatus, PositionFeed, WorkQueue, load_packs, run_worker, serve_queries,
-    tile_is_materialized,
+    GateStatus, WorkQueue, load_packs, run_worker, serve_queries, tile_is_materialized,
 };
 use autoortho_lib::tiles::tile_resolution::TileResolution;
 use autoortho_lib::xplane::traits::FlightDataTracker;
@@ -104,8 +103,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         socket,
         move || {
             // Plugin position wins, then RREF telemetry, then primary area.
-            let plugin_pos = *status_pos.lock().unwrap();
-            let center = plugin_pos.or_else(|| {
+            let packet = *status_pos.lock().unwrap();
+            let center = packet.as_ref().map(|p| (p.lat, p.lon)).or_else(|| {
                 let d = status_tracker.get_flight_data();
                 (d.connected && d.data_valid)
                     .then_some((d.lat, d.lon))
@@ -113,7 +112,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
             match center {
                 Some(c) => {
-                    let q = WorkQueue::new(&status_packs, c, ahead_km, ready_km);
+                    let (track, gs) = packet
+                        .map(|p| (f64::from(p.track_deg), f64::from(p.gs_mps)))
+                        .unwrap_or((0.0, 0.0));
+                    let look = (gs * 90.0).clamp(2.0, 80.0);
+                    let path = autoortho_lib::streamer::path_ahead(c.0, c.1, track as f32, look);
+                    let q = WorkQueue::new(&status_packs, c, &path, ready_km);
                     q.status(tile_is_materialized)
                 }
                 None => GateStatus {
@@ -125,7 +129,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         move |bytes| {
             if let Some(pos) = autoortho_lib::streamer::parse_position(bytes) {
-                info!("position update: ({:.4}, {:.4})", pos.0, pos.1);
+                info!(
+                    "position update: ({:.4}, {:.4}) gs {:.0} m/s track {:.0}",
+                    pos.lat, pos.lon, pos.gs_mps, pos.track_deg
+                );
                 *status_pos2.lock().unwrap() = Some(pos);
             }
         },
@@ -137,17 +144,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source: Arc<TileResolution> = Arc::new(
         autoortho_lib::scenery::materialize::production_source(&provider)?,
     );
-    let feed: Arc<dyn PositionFeed> = Arc::new(autoortho_lib::streamer::PosStoreFeed {
-        store: pos_store.clone(),
-        fallback: lat.zip(lon),
-    });
     let worker = tokio::spawn(run_worker(
         source,
         pack_set,
-        feed,
-        ahead_km,
-        ready_km,
-        1.0, // recompute when the aircraft moves > 1 km
+        pos_store,
+        lat.zip(lon),
+        autoortho_lib::streamer::WorkerConfig {
+            ahead_km,
+            ready_km,
+            move_threshold_km: 1.0, // recompute when the aircraft moves > 1 km
+        },
         shutdown_rx.clone(),
     ));
 

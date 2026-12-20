@@ -103,15 +103,41 @@ pub struct WorkQueue {
 }
 
 impl WorkQueue {
-    /// Build a queue for `center`: all pack tiles within `ahead_km`,
-    /// nearest-first. `ready_box` is the readiness radius around center.
-    pub fn new(packs: &PackSet, center: (f64, f64), ahead_km: f64, ready_km: f64) -> Self {
-        let ahead_box = position_box(center.0, center.1, ahead_km);
-        let mut pending = packs.tiles_in_box(&ahead_box);
-        let (clat, clon) = center;
+    /// Build a queue for the aircraft's path ahead: candidates = pack tiles
+    /// within `ahead_km` of the path, ordered by distance to the path (most
+    /// urgent first — orthostudio-xp's rings model). Tiles beyond their
+    /// zoom's sharp-read ring (ZL18 > 20 km, ZL16 > 81 km — X-Plane only
+    /// reads <= 512 px there and the placeholder already exceeds that) are
+    /// excluded: fetching them wastes the throttled bandwidth.
+    pub fn new(packs: &PackSet, center: (f64, f64), path: &[(f64, f64)], ready_km: f64) -> Self {
+        let mut full_path = vec![center];
+        full_path.extend_from_slice(path);
+        // Candidate box: bounding box of the path, grown by the widest ring.
+        let (mut s, mut w, mut n, mut e) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for (la, lo) in &full_path {
+            s = s.min(*la);
+            n = n.max(*la);
+            w = w.min(*lo);
+            e = e.max(*lo);
+        }
+        let margin_deg = AHEAD_LOOK_KM / KM_PER_DEG_LAT;
+        let bbox: LatLonBox = (
+            s - margin_deg,
+            w - margin_deg / 2.0,
+            n + margin_deg,
+            e + margin_deg / 2.0,
+        );
+        let mut pending: Vec<(PathBuf, PackTile)> = packs
+            .tiles_in_box(&bbox)
+            .into_iter()
+            .filter(|(_, t)| {
+                let ring = if t.zoom >= 18 { 20.0 } else { 81.0 };
+                dist_to_path_km(tile_center_lat(t), tile_center_lon(t), &full_path) <= ring
+            })
+            .collect();
         pending.sort_by(|a, b| {
-            let da = dist2_deg(clat, clon, a.1);
-            let db = dist2_deg(clat, clon, b.1);
+            let da = dist_to_path_km(tile_center_lat(&a.1), tile_center_lon(&a.1), &full_path);
+            let db = dist_to_path_km(tile_center_lat(&b.1), tile_center_lon(&b.1), &full_path);
             da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
         });
         let total = pending.len();
@@ -167,45 +193,51 @@ impl WorkQueue {
     }
 }
 
-/// Squared degree-distance from (lat, lon) to a tile's center — ordering
-/// only, no km conversion needed.
-fn dist2_deg(lat: f64, lon: f64, tile: PackTile) -> f64 {
+fn tile_center(tile: &PackTile) -> (f64, f64) {
     let coord = crate::tiles::coords::TileCoord {
         row: tile.row,
         col: tile.col,
         zoom: tile.zoom,
     };
-    let Ok((north, west, south, east)) = coord.bounds() else {
-        return f64::MAX;
-    };
-    let (tlat, tlon) = ((north + south) / 2.0, (west + east) / 2.0);
-    (tlat - lat).powi(2) + (tlon - lon).powi(2)
-}
-
-/// Where the aircraft is right now.
-pub trait PositionFeed: Send + Sync {
-    /// None until telemetry is valid.
-    fn position(&self) -> Option<(f64, f64)>;
-}
-
-/// Position feed backed by the production dataref tracker.
-pub struct TrackerFeed {
-    pub tracker: Arc<dyn crate::xplane::traits::FlightDataTracker>,
-}
-
-impl PositionFeed for TrackerFeed {
-    fn position(&self) -> Option<(f64, f64)> {
-        let d = self.tracker.get_flight_data();
-        (d.connected && d.data_valid).then_some((d.lat, d.lon))
+    match coord.bounds() {
+        Ok((north, west, south, east)) => ((north + south) / 2.0, (west + east) / 2.0),
+        Err(_) => (f64::MAX, f64::MAX),
     }
 }
 
-/// Position feed pinned to a fixed point (primary area / tests).
-pub struct FixedFeed(pub Option<(f64, f64)>);
+fn tile_center_lat(t: &PackTile) -> f64 {
+    tile_center(t).0
+}
 
-impl PositionFeed for FixedFeed {
-    fn position(&self) -> Option<(f64, f64)> {
-        self.0
+fn tile_center_lon(t: &PackTile) -> f64 {
+    tile_center(t).1
+}
+
+/// Look-ahead horizon for the path: ~90 s of flight, capped by the farthest
+/// ring X-Plane reads anything sharp at.
+const AHEAD_LOOK_KM: f64 = 80.0;
+
+/// Knobs for the materialization worker.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkerConfig {
+    /// Candidates this far from the path ahead.
+    pub ahead_km: f64,
+    /// Readiness radius (gate opens when this zone is real).
+    pub ready_km: f64,
+    /// Recompute the queue when the aircraft moves this far.
+    pub move_threshold_km: f64,
+}
+
+/// The aircraft's latest state, shared between the gate socket reader and
+/// the materialization worker. None until the plugin's first AOPOS datagram.
+pub type PositionStore = Arc<std::sync::Mutex<Option<PosPacket>>>;
+
+/// Read (lat, lon) from the store, falling back to `fallback` (the primary
+/// area) until the first datagram arrives.
+pub fn stored_position(store: &PositionStore, fallback: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    match store.lock().ok().and_then(|s| *s) {
+        Some(p) => Some((p.lat, p.lon)),
+        None => fallback,
     }
 }
 
@@ -220,44 +252,89 @@ pub fn encode_reply(status: GateStatus) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Position datagram from the gate plugin: `AOPOS <lat> <lon>\n` (mirrors
-/// tools/xplane-plugin gate.rs encode_position). Returns (lat, lon) or None
-/// for anything malformed.
-pub fn parse_position(bytes: &[u8]) -> Option<(f64, f64)> {
+/// Position datagram from the gate plugin: `AOPOS <lat> <lon> <gs> <track>\n`
+/// (mirrors tools/xplane-plugin gate.rs encode_position). Returns the packet
+/// or None for anything malformed.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct PosPacket {
+    pub lat: f64,
+    pub lon: f64,
+    pub gs_mps: f32,
+    pub track_deg: f32,
+}
+
+pub fn parse_position(bytes: &[u8]) -> Option<PosPacket> {
     let rest = bytes.strip_prefix(b"AOPOS ")?;
     let line = std::str::from_utf8(rest).ok()?;
     let line = line.strip_suffix('\n').unwrap_or(line);
-    let (lat, lon) = line.split_once(' ')?;
-    let lat = lat.parse::<f64>().ok()?;
-    let lon = lon.parse::<f64>().ok()?;
+    let mut parts = line.split_ascii_whitespace();
+    let lat = parts.next()?.parse::<f64>().ok()?;
+    let lon = parts.next()?.parse::<f64>().ok()?;
+    let gs = parts.next()?.parse::<f32>().ok()?;
+    let track = parts.next()?.parse::<f32>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
     if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
         return None;
     }
-    Some((lat, lon))
-}
-
-/// Latest aircraft position, shared between the gate socket reader and the
-/// materialization worker's feed.
-pub type PositionStore = Arc<std::sync::Mutex<Option<(f64, f64)>>>;
-
-/// Position feed backed by a [`PositionStore`] the gate socket updates, with
-/// an optional fallback (the primary/departure area) before the first
-/// datagram arrives. Live position wins over the fallback.
-pub struct PosStoreFeed {
-    pub store: PositionStore,
-    pub fallback: Option<(f64, f64)>,
-}
-
-impl PositionFeed for PosStoreFeed {
-    fn position(&self) -> Option<(f64, f64)> {
-        match self.store.lock().ok().and_then(|s| *s) {
-            Some(pos) => Some(pos),
-            None => self.fallback,
-        }
+    if !(-5.0..=500.0).contains(&gs) || !(0.0..=360.0).contains(&track) {
+        return None;
     }
+    Some(PosPacket {
+        lat,
+        lon,
+        gs_mps: gs,
+        track_deg: track,
+    })
 }
 
-/// Serve gate readiness queries until `shutdown` fires. Ignores any
+/// The path the aircraft will fly: straight-line samples on `track_deg`
+/// from (lat, lon), one per ~5 km, up to `look_ahead_km` (orthostudio-xp's
+/// "path ahead": their planner bends it with turns and SimBrief — ours is a
+/// straight segment, sufficient to outrun-at-cruise prioritization).
+pub fn path_ahead(lat: f64, lon: f64, track_deg: f32, look_ahead_km: f64) -> Vec<(f64, f64)> {
+    let n = (look_ahead_km / 5.0).ceil().max(1.0) as usize;
+    let trk = f64::from(track_deg).to_radians();
+    let (dlat, dlon) = (trk.cos(), trk.sin());
+    (1..=n)
+        .map(|i| {
+            let km = i as f64 * 5.0;
+            (
+                lat + dlat * km / KM_PER_DEG_LAT,
+                lon + dlon * km / (KM_PER_DEG_LAT * lat.to_radians().cos().max(0.01)),
+            )
+        })
+        .collect()
+}
+
+/// Distance in km from (lat, lon) to a path sample list (min over samples).
+fn dist_to_path_km(lat: f64, lon: f64, path: &[(f64, f64)]) -> f64 {
+    path.iter()
+        .map(|(pa, po)| {
+            let dlat = (pa - lat) * KM_PER_DEG_LAT;
+            let dlon = (po - lon) * KM_PER_DEG_LAT * lat.to_radians().cos().max(0.01);
+            (dlat * dlat + dlon * dlon).sqrt()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Measured read rings (orthostudio-xp probe flights, x1.13): how far from
+/// the aircraft X-Plane reads each resolution level, per zoom.
+pub fn ring_km(zoom: u32, level_px: u32) -> f64 {
+    // ZL16: 4096px under 13.6km, 2048 under 23.7, 1024 under 42.9, 512 under 81.4.
+    // ZL18 = /4. Map our placeholder/real sizes: 4096->level0, 1024->level2.
+    let base = match level_px {
+        4096 => 13.6,
+        2048 => 23.7,
+        1024 => 42.9,
+        _ => 81.4,
+    };
+    base * 2.0_f64.powi(16 - zoom as i32)
+}
+
+/// Serve gate readiness queries until `shutdown` fires. Non-query datagrams
+/// (AOPOS position reports) go to `on_other`. Ignores garbage.
 /// datagram that is not exactly the query packet.
 pub async fn serve_queries<F, G>(
     socket: Arc<UdpSocket>,
@@ -300,18 +377,21 @@ where
 
 /// Run the streamer worker: poll position, drive the materialization queue,
 /// recompute when the aircraft moves materially. Runs until `shutdown`.
-pub async fn run_worker<S, P>(
+pub async fn run_worker<S>(
     source: Arc<S>,
     packs: PackSet,
-    feed: Arc<P>,
-    ahead_km: f64,
-    ready_km: f64,
-    move_threshold_km: f64,
+    store: PositionStore,
+    fallback: Option<(f64, f64)>,
+    config: WorkerConfig,
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) where
     S: TileSource + Send + Sync + 'static,
-    P: PositionFeed + ?Sized + Send + Sync + 'static,
 {
+    let WorkerConfig {
+        ahead_km,
+        ready_km,
+        move_threshold_km,
+    } = config;
     let mut shutdown = shutdown;
     let mut current: Option<WorkQueue> = None;
     let mut processed_since_recompute: Vec<(PathBuf, PackTile)> = Vec::new();
@@ -323,10 +403,18 @@ pub async fn run_worker<S, P>(
                 return;
             }
             _ = tick.tick() => {
-                let Some(center) = feed.position() else {
+                let Some(center) = stored_position(&store, fallback) else {
                     debug!("no valid position yet");
                     continue;
                 };
+                // Track + speed for the path ahead: from the latest packet,
+                // dead-reckoned at the move threshold when absent.
+                let (track, gs) = store
+                    .lock()
+                    .ok()
+                    .and_then(|s| *s)
+                    .map(|p| (f64::from(p.track_deg), f64::from(p.gs_mps)))
+                    .unwrap_or((0.0, 0.0));
 
                 let need_recompute = match &current {
                     None => true,
@@ -343,7 +431,9 @@ pub async fn run_worker<S, P>(
                         "streamer: new area at ({:.4}, {:.4}), ahead {} km",
                         center.0, center.1, ahead_km
                     );
-                    current = Some(WorkQueue::new(&packs, center, ahead_km, ready_km));
+                    let look = (gs * 90.0).clamp(2.0, AHEAD_LOOK_KM);
+                    let path = path_ahead(center.0, center.1, track as f32, look);
+                    current = Some(WorkQueue::new(&packs, center, &path, ready_km));
                     processed_since_recompute.clear();
                 }
                 let Some(queue) = current.as_mut() else { continue };
@@ -441,7 +531,8 @@ mod tests {
         .unwrap();
         let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
 
-        let q = WorkQueue::new(&packs, center, 50.0, 5.0);
+        let path = path_ahead(center.0, center.1, 90.0, 50.0);
+        let q = WorkQueue::new(&packs, center, &path, 5.0);
         assert_eq!(q.total(), 3);
         // Nearest tile is the middle one (3_2).
         let next = q.next_in_ready_zone().expect("something in ready zone");
@@ -483,7 +574,8 @@ mod tests {
         .unwrap();
         let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
 
-        let mut q = WorkQueue::new(&packs, center, 50.0, 8.0);
+        let path = path_ahead(center.0, center.1, 90.0, 50.0);
+        let mut q = WorkQueue::new(&packs, center, &path, 8.0);
         assert_eq!(q.total(), 2, "both tiles within the ahead radius");
         // Nothing materialized yet: not ready.
         assert!(!q.status(|_, _| false).ready);
@@ -581,21 +673,25 @@ mod tests {
 
     #[test]
     fn parse_position_roundtrips_and_rejects_garbage() {
-        let bytes = b"AOPOS 36.084567 -115.153210\n";
-        let (lat, lon) = parse_position(bytes).expect("valid");
-        assert!((lat - 36.084_567).abs() < 1e-6);
-        assert!((lon + 115.153_21).abs() < 1e-6);
+        let bytes = b"AOPOS 36.084567 -115.153210 62.5 92.0\n";
+        let p = parse_position(bytes).expect("valid");
+        assert!((p.lat - 36.084_567).abs() < 1e-6);
+        assert!((p.lon + 115.153_21).abs() < 1e-6);
+        assert!((p.gs_mps - 62.5).abs() < 1e-3);
+        assert!((p.track_deg - 92.0).abs() < 1e-3);
         assert_eq!(
             parse_position(b"AOQ1\n"),
             None,
             "gate query is not a position"
         );
         assert_eq!(
-            parse_position(b"AOPOS 91.0 0.0\n"),
+            parse_position(b"AOPOS 91.0 0.0 1 1\n"),
             None,
             "lat out of range"
         );
         assert_eq!(parse_position(b"AOPOS junk\n"), None);
+        // Legacy 2-field packets no longer parse (plugin and daemon ship together).
+        assert_eq!(parse_position(b"AOPOS 36.0 -115.0\n"), None);
     }
 
     #[tokio::test]
@@ -624,31 +720,19 @@ mod tests {
 
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         client
-            .send_to(b"AOPOS 36.084567 -115.153210\n", addr)
+            .send_to(b"AOPOS 36.084567 -115.153210 62.5 92.0\n", addr)
             .await
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-        let feed = PosStoreFeed {
-            store: store.clone(),
-            fallback: Some((0.0, 0.0)),
-        };
-        let pos = feed.position().expect("position stored");
+        let pos = stored_position(&store, Some((0.0, 0.0))).expect("position stored");
         assert!((pos.0 - 36.084_567).abs() < 1e-6);
         assert!((pos.1 + 115.153_21).abs() < 1e-6);
 
-        // Feed falls back when the store is still empty.
+        // stored_position falls back when the store is still empty.
         let empty: PositionStore = Arc::new(std::sync::Mutex::new(None));
-        let feed2 = PosStoreFeed {
-            store: empty.clone(),
-            fallback: Some((1.5, 2.5)),
-        };
-        assert_eq!(feed2.position(), Some((1.5, 2.5)));
-        let feed3 = PosStoreFeed {
-            store: empty,
-            fallback: None,
-        };
-        assert_eq!(feed3.position(), None);
+        assert_eq!(stored_position(&empty, Some((1.5, 2.5))), Some((1.5, 2.5)));
+        assert_eq!(stored_position(&empty, None), None);
 
         shutdown_tx.send(true).unwrap();
         let _ = server.await;
@@ -689,16 +773,24 @@ mod tests {
             }
         }
 
-        let feed = FixedFeed(Some(center));
+        let store: PositionStore = Arc::new(std::sync::Mutex::new(Some(PosPacket {
+            lat: center.0,
+            lon: center.1,
+            gs_mps: 0.0,
+            track_deg: 90.0,
+        })));
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
         let worker = tokio::spawn(run_worker(
             Arc::new(FakeSrc),
             packs,
-            Arc::new(feed),
-            50.0, // ahead_km
-            8.0,  // ready_km: ~ tile 3_1 and maybe 3_2
-            2.0,  // move_threshold_km (fixed feed: never moves)
+            store,
+            None, // no primary-area fallback needed
+            WorkerConfig {
+                ahead_km: 50.0,
+                ready_km: 8.0,          // ~ tile 3_1 and maybe 3_2
+                move_threshold_km: 2.0, // fixed position: never moves
+            },
             shutdown_rx,
         ));
 
@@ -717,7 +809,8 @@ mod tests {
         }
         // Readiness from a fresh queue: everything materialized → ready.
         let packs2 = load_packs(&[dir.clone()]).unwrap();
-        let q = WorkQueue::new(&packs2, center, 50.0, 8.0);
+        let path = path_ahead(center.0, center.1, 90.0, 50.0);
+        let q = WorkQueue::new(&packs2, center, &path, 8.0);
         let st = q.status(|p, t| tile_is_materialized(p, t));
         assert!(st.ready, "all tiles on disk: gate must open");
         assert_eq!(st.total, 3);
