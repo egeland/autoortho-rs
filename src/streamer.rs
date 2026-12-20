@@ -20,7 +20,9 @@ use std::sync::Arc;
 use tokio::net::UdpSocket;
 use tracing::{debug, info, warn};
 
-use crate::scenery::materialize::{PackTile, TileSource, materialize_path, tile_overlaps_box};
+use crate::scenery::materialize::{
+    MaterializeError, PackTile, TileSource, materialize_path, tile_overlaps_box,
+};
 
 /// Gate query packet, byte-identical to tools/xplane-plugin gate.rs QUERY_PACKET.
 pub const GATE_QUERY_PACKET: &[u8; 5] = b"AOQ1\n";
@@ -232,6 +234,34 @@ pub struct WorkerConfig {
 /// the materialization worker. None until the plugin's first AOPOS datagram.
 pub type PositionStore = Arc<std::sync::Mutex<Option<PosPacket>>>;
 
+/// copied_up source: for a FINER tile (zoom > 16), the coarser parent two
+/// zooms up (ZL18's parent is the ZL16 tile at row/4, col/4). Returns the
+/// parent's DDS bytes when the parent is REAL (never a placeholder) — the
+/// caller writes them onto the fine tile's path (never the neutral colour).
+fn copied_up_bytes(pack_root: &Path, tile: &PackTile) -> Option<Vec<u8>> {
+    if tile.zoom < 18 {
+        return None;
+    }
+    let parent = PackTile {
+        row: tile.row / 4,
+        col: tile.col / 4,
+        zoom: tile.zoom - 2,
+    };
+    let path = crate::scenery::materialize::materialize_path(
+        pack_root,
+        parent.row,
+        parent.col,
+        "BI",
+        parent.zoom,
+    )
+    .ok()?;
+    if path.exists() && !crate::scenery::materialize::is_placeholder(&path) {
+        std::fs::read(&path).ok()
+    } else {
+        None
+    }
+}
+
 /// Read (lat, lon) from the store, falling back to `fallback` (the primary
 /// area) until the first datagram arrives.
 pub fn stored_position(store: &PositionStore, fallback: Option<(f64, f64)>) -> Option<(f64, f64)> {
@@ -442,20 +472,55 @@ pub async fn run_worker<S>(
                 // then keep going through the ahead queue in the background.
                 if let Some((pack_root, tile)) = queue.next_in_ready_zone() {
                     if !tile_is_materialized(&pack_root, &tile) {
-                        match crate::scenery::materialize::materialize_tile(
-                            &source, &pack_root, tile.row, tile.col, "BI", tile.zoom,
-                        )
-                        .await
-                        {
-                            Ok(p) => info!(
-                                "streamer: materialized {} ({})",
-                                p.display(),
-                                format!("{}/{} in area", queue.total() - queue.remaining(), queue.total())
-                            ),
-                            Err(e) => warn!(
-                                "streamer: tile {}_{}_BI{} failed: {e}",
-                                tile.row, tile.col, tile.zoom
-                            ),
+                        // copied_up (orthostudio-xp's trick): a missing FINE
+                        // tile whose coarser parent is already real gets the
+                        // parent's DDS copied onto its path - real ortho
+                        // instantly, never the neutral colour.
+                        match copied_up_bytes(&pack_root, &tile) {
+                            Some(bytes) => {
+                                let p = crate::scenery::materialize::materialize_path(
+                                    &pack_root,
+                                    tile.row,
+                                    tile.col,
+                                    "BI",
+                                    tile.zoom,
+                                )
+                                .and_then(|path| {
+                                    crate::scenery::materialize::write_tile_atomic(&path, &bytes)
+                                        .map(|_| path)
+                                        .map_err(|e| MaterializeError::Io(e.to_string()))
+                                });
+                                match p {
+                                    Ok(p) => info!(
+                                        "streamer: copied up {} from {} zoom",
+                                        p.display(),
+                                        tile.zoom - 2
+                                    ),
+                                    Err(e) => warn!(
+                                        "streamer: copied up {}_{}_BI{} failed: {e}",
+                                        tile.row, tile.col, tile.zoom
+                                    ),
+                                }
+                            }
+                            None => match crate::scenery::materialize::materialize_tile(
+                                &source, &pack_root, tile.row, tile.col, "BI", tile.zoom,
+                            )
+                            .await
+                            {
+                                Ok(p) => info!(
+                                    "streamer: materialized {} ({})",
+                                    p.display(),
+                                    format!(
+                                        "{}/{} in area",
+                                        queue.total() - queue.remaining(),
+                                        queue.total()
+                                    )
+                                ),
+                                Err(e) => warn!(
+                                    "streamer: tile {}_{}_BI{} failed: {e}",
+                                    tile.row, tile.col, tile.zoom
+                                ),
+                            },
                         }
                     }
                     queue.remove(&pack_root, &tile);
@@ -469,6 +534,7 @@ pub async fn run_worker<S>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scenery::materialize::dds_file_name;
     use std::net::SocketAddr;
     use std::sync::Mutex;
 
@@ -832,5 +898,60 @@ mod tests {
         };
         let (n, w, s, e) = coord.bounds().unwrap();
         assert!(tile_overlaps_box(&t, &(s, w, n, e)));
+    }
+
+    #[test]
+    fn copied_up_uses_real_parent_only() {
+        let dir = temp_dir("copied");
+        // ZL18 child + REAL ZL16 parent on disk.
+        make_pack(&dir, &["102712_47232_BI18.ter"]);
+        std::fs::create_dir_all(dir.join("textures")).unwrap();
+        let child = PackTile {
+            row: 102712,
+            col: 47232,
+            zoom: 18,
+        };
+        let parent = PackTile {
+            row: 102712 / 4,
+            col: 47232 / 4,
+            zoom: 16,
+        };
+        let parent_path =
+            dir.join("textures")
+                .join(dds_file_name(parent.row, parent.col, "BI", parent.zoom));
+        let mut real = vec![0u8; 128];
+        real[0..4].copy_from_slice(b"DDS ");
+        real[12..16].copy_from_slice(&4096u32.to_le_bytes());
+        real[16..20].copy_from_slice(&4096u32.to_le_bytes());
+        real[84..88].copy_from_slice(b"DXT5");
+        std::fs::write(&parent_path, &real).unwrap();
+
+        assert_eq!(
+            copied_up_bytes(&dir, &child).as_deref(),
+            Some(real.as_slice())
+        );
+
+        // Placeholder parent: never copied up.
+        let ph = dir.join("textures").join(".ao_placeholder.dds");
+        let mut phb = vec![0u8; 128];
+        phb[0..4].copy_from_slice(b"DDS ");
+        phb[12..16].copy_from_slice(&1024u32.to_le_bytes());
+        phb[16..20].copy_from_slice(&1024u32.to_le_bytes());
+        phb[84..88].copy_from_slice(b"DXT5");
+        std::fs::write(&ph, &phb).unwrap();
+        std::fs::write(&parent_path, &phb).unwrap();
+        assert_eq!(
+            copied_up_bytes(&dir, &child),
+            None,
+            "placeholder parent refused"
+        );
+
+        // Missing parent: None.
+        std::fs::remove_file(&parent_path).unwrap();
+        assert_eq!(copied_up_bytes(&dir, &child), None);
+
+        // ZL16 tile: no finer parent — None.
+        assert_eq!(copied_up_bytes(&dir, &parent), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
