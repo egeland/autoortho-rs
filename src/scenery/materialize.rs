@@ -360,29 +360,52 @@ pub fn write_placeholders(
     Ok(written)
 }
 
-/// Path of the single master placeholder file inside the pack.
-fn master_placeholder_path(pack_root: &Path) -> PathBuf {
-    pack_root.join("textures").join(".ao_placeholder.dds")
+/// Path of the master placeholder file `n` inside the pack. NTFS caps
+/// hardlinks per file (~1024), so coverage shards across masters.
+fn master_placeholder_path(pack_root: &Path, n: usize) -> PathBuf {
+    if n == 0 {
+        pack_root.join("textures").join(".ao_placeholder.dds")
+    } else {
+        pack_root
+            .join("textures")
+            .join(format!(".ao_placeholder.{n}.dds"))
+    }
 }
 
-/// Cover EVERY tile in `tiles` with a placeholder via hardlinks to a single
-/// master file: near-zero extra disk, so a whole 876k-tile pack gets total
+fn write_master_placeholder(pack_root: &Path, n: usize) -> std::io::Result<()> {
+    let master = master_placeholder_path(pack_root, n);
+    if master.exists() {
+        return Ok(());
+    }
+    let dds = crate::pipeline::dds::build_fallback_dds(
+        PLACEHOLDER_SIZE,
+        PLACEHOLDER_SIZE,
+        crate::pipeline::dds::DdsFormat::BC3,
+        [66, 77, 55],
+    );
+    write_tile_atomic(&master, &dds)
+}
+
+/// Cover EVERY tile in `tiles` with a placeholder via hardlinks to master
+/// files: near-zero extra disk, so a whole 876k-tile pack gets total
 /// coverage in one pass. X-Plane then never sees a missing DDS (the old
 /// mount always answered every read — this restores that guarantee for real
-/// files). Real fetches replace each tile's link individually via tmp+rename,
-/// leaving the other links (and the master) untouched.
+/// files). NTFS caps links per file (~1024), so masters rotate when the
+/// limit is hit. Real fetches replace each tile's link individually via
+/// tmp+rename, leaving the other links (and masters) untouched.
 /// Returns the number of links created.
 pub fn ensure_placeholder_coverage(pack_root: &Path, tiles: &[PackTile]) -> std::io::Result<usize> {
-    let master = master_placeholder_path(pack_root);
-    if !master.exists() {
-        let dds = crate::pipeline::dds::build_fallback_dds(
-            PLACEHOLDER_SIZE,
-            PLACEHOLDER_SIZE,
-            crate::pipeline::dds::DdsFormat::BC3,
-            [66, 77, 55],
-        );
-        write_tile_atomic(&master, &dds)?;
-    }
+    ensure_placeholder_coverage_with_cap(pack_root, tiles, 1000)
+}
+
+fn ensure_placeholder_coverage_with_cap(
+    pack_root: &Path,
+    tiles: &[PackTile],
+    max_links_per_master: usize,
+) -> std::io::Result<usize> {
+    let mut master_n = 0usize;
+    let mut links_on_master = 0usize;
+    write_master_placeholder(pack_root, master_n)?;
     let mut linked = 0;
     for tile in tiles {
         let path = match materialize_path(pack_root, tile.row, tile.col, "BI", tile.zoom) {
@@ -397,10 +420,28 @@ pub fn ensure_placeholder_coverage(pack_root: &Path, tiles: &[PackTile]) -> std:
         if path.exists() {
             continue; // real tile or already-linked placeholder
         }
+        if links_on_master >= max_links_per_master {
+            master_n += 1;
+            links_on_master = 0;
+            write_master_placeholder(pack_root, master_n)?;
+        }
+        let master = master_placeholder_path(pack_root, master_n);
         match std::fs::hard_link(&master, &path) {
-            Ok(()) => linked += 1,
+            Ok(()) => {
+                linked += 1;
+                links_on_master += 1;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 // Raced with a concurrent fill writing a real tile: fine.
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::TooManyLinks => {
+                // Hardlink ceiling on this master: rotate and retry once.
+                master_n += 1;
+                links_on_master = 0;
+                write_master_placeholder(pack_root, master_n)?;
+                std::fs::hard_link(&master_placeholder_path(pack_root, master_n), &path)?;
+                linked += 1;
+                links_on_master += 1;
             }
             Err(e) => return Err(e),
         }
@@ -1039,7 +1080,26 @@ mod tests {
             is_placeholder(&dir.join("textures/.ao_placeholder.dds")),
             "master untouched"
         );
-        let _ = std::fs::remove_dir_all(&dir);
+
+        // Master rotation: with a 2-link cap, 3 tiles need 2 masters.
+        let dir2 = std::env::temp_dir().join(format!("ao_cov_rot_{}", std::process::id()));
+        make_pack(&dir2, &["3_1_BI16.ter", "3_2_BI16.ter", "9_9_BI16.ter"]);
+        let tiles2 = pack_tiles(&dir2).unwrap();
+        let n = ensure_placeholder_coverage_with_cap(&dir2, &tiles2, 2).unwrap();
+        assert_eq!(n, 3);
+        assert!(dir2.join("textures/.ao_placeholder.dds").exists());
+        assert!(dir2.join("textures/.ao_placeholder.1.dds").exists());
+        assert!(
+            !dir2.join("textures/.ao_placeholder.2.dds").exists(),
+            "rotation only on demand"
+        );
+        for t in &tiles2 {
+            let p = dir2
+                .join("textures")
+                .join(dds_file_name(t.row, t.col, "BI", t.zoom));
+            assert!(is_placeholder(&p));
+        }
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 
     #[tokio::test]
