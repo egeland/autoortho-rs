@@ -288,6 +288,25 @@ pub fn stored_position(store: &PositionStore, fallback: Option<(f64, f64)>) -> O
     }
 }
 
+/// Parse a gate query reply (`AOR1 <ready:0|1> <done> <total>`); None for
+/// anything else. Client-side counterpart of `encode_reply`, used by the
+/// GUI status poller (bead-wct).
+pub fn parse_reply(bytes: &[u8]) -> Option<GateStatus> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let mut parts = text.split_ascii_whitespace();
+    if parts.next()? != "AOR1" {
+        return None;
+    }
+    let ready = parts.next()? == "1";
+    let done = parts.next()?.parse().ok()?;
+    let total = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(GateStatus { ready, done, total })
+}
+
 /// Gate query reply line: `AOR1 <ready:0|1> <done> <total>`.
 pub fn encode_reply(status: GateStatus) -> Vec<u8> {
     format!(
@@ -876,6 +895,53 @@ mod tests {
             total: 10,
         });
         assert_eq!(bytes, b"AOR1 0 3 10\n");
+    }
+
+    #[test]
+    fn parse_reply_roundtrips_encode_reply() {
+        // The GUI status poller parses what the gate server encodes; the two
+        // codecs must stay in sync or the dashboard silently shows nothing.
+        let st = GateStatus {
+            ready: true,
+            done: 10,
+            total: 10,
+        };
+        assert_eq!(parse_reply(&encode_reply(st)), Some(st));
+        let st = GateStatus {
+            ready: false,
+            done: 3,
+            total: 10,
+        };
+        assert_eq!(parse_reply(&encode_reply(st)), Some(st));
+        assert_eq!(parse_reply(b"garbage"), None);
+        assert_eq!(parse_reply(b"AOR2 1 1 1\n"), None);
+        assert_eq!(parse_reply(b"AOR1 1 1\n"), None);
+        assert_eq!(parse_reply(b"AOR1 1 1 1 extra\n"), None);
+    }
+
+    #[test]
+    fn installed_pack_roots_finds_existing_region_dirs() {
+        // Discovery must match the installer's extract target: only regions
+        // whose z_ao_* dir actually exists are streamed (bead-h3w).
+        let cache = std::env::temp_dir().join(format!("ao-pack-roots-{}", std::process::id()));
+        let data = cache.join("scenery").join("z_autoortho");
+        std::fs::create_dir_all(data.join("scenery").join("z_ao_na")).unwrap();
+        std::fs::write(
+            data.join("na_info.json"),
+            r#"{"id":"na","name":"North America","ver":"1","ortho_prefix":"z_ao","overlay_prefix":"z_ao","ortho_dirs":["scenery"]}"#,
+        )
+        .unwrap();
+        // Metadata without a pack dir: installed record but nothing to stream.
+        std::fs::write(
+            data.join("eu_info.json"),
+            r#"{"id":"eu","name":"Europe","ver":"1","ortho_prefix":"z_ao","overlay_prefix":"z_ao","ortho_dirs":["scenery"]}"#,
+        )
+        .unwrap();
+
+        let roots = installed_pack_roots(cache.to_str().unwrap());
+        assert_eq!(roots, vec![data.join("scenery").join("z_ao_na")]);
+        assert!(installed_pack_roots("/nonexistent-ao-pack-roots").is_empty());
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[tokio::test]

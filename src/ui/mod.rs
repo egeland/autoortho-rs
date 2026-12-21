@@ -55,6 +55,9 @@ pub struct AutoOrthoApp {
     pub(crate) runtime: Arc<tokio::runtime::Runtime>,
     /// Shutdown signal sender — drop or send true to stop services
     pub(crate) shutdown_tx: Option<watch::Sender<bool>>,
+    /// Shutdown signal sender for the streamer service (own toggle lifecycle;
+    /// Stop Services stops it too)
+    pub(crate) streamer_tx: Option<watch::Sender<bool>>,
     /// Ignore window move/resize events until this instant has passed
     pub(crate) window_events_locked_until: Option<std::time::Instant>,
 }
@@ -93,6 +96,17 @@ pub enum Message {
         std::sync::Arc<crate::stats::StatsStore>,
     ), // web URL, tracker, tile progress, DDS cache, stats store
     ServicesFailed(String),
+
+    // Streamer service (bead-wct): in-process `autoortho stream` semantics
+    StartStreamer,
+    StopStreamer,
+    /// (gate addr, position feed, latest gate snapshot) once the service is up
+    StreamerStarted(
+        std::net::SocketAddr,
+        crate::streamer::PositionStore,
+        std::sync::Arc<parking_lot::Mutex<Option<crate::streamer::GateStatus>>>,
+    ),
+    StreamerFailed(String),
 
     // Scenery management
     SetSceneryDownloadDir(String),
@@ -209,6 +223,7 @@ impl AutoOrthoApp {
             state: AppState::new(),
             runtime,
             shutdown_tx: None,
+            streamer_tx: None,
             window_events_locked_until: if has_saved_geom {
                 // Lock events for 2 seconds to let the restore settle
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(2))
@@ -378,6 +393,12 @@ impl AutoOrthoApp {
                 )
             }
             Message::ServicesFailed(err) => handlers::handle_services_failed(self, err),
+            Message::StartStreamer => return handlers::handle_start_streamer(self),
+            Message::StopStreamer => handlers::handle_stop_streamer(self),
+            Message::StreamerStarted(gate_addr, pos, latest) => {
+                handlers::handle_streamer_started(self, gate_addr, pos, latest)
+            }
+            Message::StreamerFailed(err) => handlers::handle_streamer_failed(self, err),
             Message::SetSceneryDownloadDir(v) => {
                 handlers::set_scenery_download_dir_state(&mut self.state, v);
             }
@@ -1440,6 +1461,78 @@ mod tests {
         let _ = app.update(Message::StopServices);
         assert!(!app.state.any_service_running());
         assert_eq!(app.state.services.web_server_url, None);
+    }
+
+    #[test]
+    fn test_start_streamer_without_packs_fails_loud() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        // Empty cache dir: deterministic regardless of whether the machine
+        // happens to have installed packs.
+        app.state.config.cache_dir = "/nonexistent-ao-wct-test".to_string();
+        let _ = app.update(Message::StartStreamer);
+        // No packs -> fail fast with a visible error, never a silent "Running".
+        assert_eq!(
+            app.state.services.streamer,
+            crate::ui::state::ServiceStatus::Error
+        );
+        assert!(app.state.error_message.is_some());
+        assert!(app.streamer_tx.is_none());
+    }
+
+    #[test]
+    fn test_stop_services_stops_streamer_too() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state
+            .services
+            .set_streamer(crate::ui::state::ServiceStatus::Running);
+        let (tx, _rx) = tokio::sync::watch::channel(false);
+        app.streamer_tx = Some(tx);
+        let _ = app.update(Message::StopServices);
+        // One Stop button tears the streamer down with everything else.
+        assert_eq!(
+            app.state.services.streamer,
+            crate::ui::state::ServiceStatus::Stopped
+        );
+        assert!(app.streamer_tx.is_none());
+        assert!(app.state.services.streamer_live.is_none());
+    }
+
+    #[test]
+    fn test_streamer_started_shows_live_status() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        let (tx, _rx) = tokio::sync::watch::channel(false);
+        app.streamer_tx = Some(tx);
+        let _ = app.update(Message::StreamerStarted(
+            "127.0.0.1:4390".parse().unwrap(),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(parking_lot::Mutex::new(None)),
+        ));
+        assert_eq!(
+            app.state.services.streamer,
+            crate::ui::state::ServiceStatus::Running
+        );
+        assert!(app.state.services.streamer_live.is_some());
+    }
+
+    #[test]
+    fn test_streamer_started_ignored_after_stop_during_startup() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        // No streamer_tx: the user stopped while the service was starting —
+        // the late "started" message must not resurrect running UI state.
+        let _ = app.update(Message::StreamerStarted(
+            "127.0.0.1:4390".parse().unwrap(),
+            std::sync::Arc::new(std::sync::Mutex::new(None)),
+            std::sync::Arc::new(parking_lot::Mutex::new(None)),
+        ));
+        assert_eq!(
+            app.state.services.streamer,
+            crate::ui::state::ServiceStatus::Stopped
+        );
+        assert!(app.state.services.streamer_live.is_none());
     }
 
     #[test]

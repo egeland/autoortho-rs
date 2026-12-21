@@ -15,7 +15,7 @@ Desktop GUI using iced (elm-inspired MVU): setup wizard, settings, dashboard, de
   - `dev_tools.rs` — FetchTestTile, TestFallbackLookup, SetTestLat/Lon/Zoom
   - `prefetch.rs` — PrefetchRoute, StopPrefetch, PrefetchProgress, PrefetchComplete*
   - `scenery.rs` — DownloadRegion, RefreshAvailableRegions, CancelDownload, UninstallRegion
-  - `services.rs` — StartServices, StopServices, ServicesStarted, ServicesFailed
+  - `services.rs` — StartServices, StopServices, ServicesStarted, ServicesFailed, StartStreamer, StopStreamer, StreamerStarted, StreamerFailed (in-process streamer service + 1 Hz gate status poller)
   - `setup.rs` — BrowseXPlanePath, BrowseCacheDir, FolderPicked
   - `simbrief.rs` — FetchSimbrief, SimbriefLoaded, SetTileProvider (coverage check)
   - `window.rs` — WindowOpened, WindowMoved, WindowResized, WindowCloseRequested

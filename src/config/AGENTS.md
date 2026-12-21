@@ -16,6 +16,7 @@ Split into domain-specific sub-modules for **navigability**, not depth. Config i
 | `network.rs` | `NetworkConfig` — X-Plane connection, rate limiting |
 | `night.rs` | `NightConfig` — sun pitch thresholds |
 | `season.rs` | `SeasonConfig` — per-season saturation |
+| `streaming.rs` | `StreamingConfig` — gate service, provider, prefetch radii |
 | `ui.rs` | `UiConfig` — scale, window position, debug mode, log rotation |
 
 ### Why split instead of a god object?
@@ -41,8 +42,7 @@ Split into domain-specific sub-modules for **navigability**, not depth. Config i
 ## Work Guidance
 
 - **Adding a field**: add to the relevant sub-config struct + default fn + (if needed) validate fn + test
-- **Adding a new domain**: create a new sub-file, add struct + defaults + validate, wire into `AutoOrthoConfig` with `#[serde(flatten)]`, add to this index
-- **Env overrides**: `AUTOORTHO_<FIELD>` with `__` separator (e.g. `AUTOORTHO_TILE__PROVIDER=BI`). Currently manual in `apply_env_overrides()` — if this grows, consider a derive macro or the `config` crate (blocked by `#[serde(flatten)]` incompatibility)
+- **Adding a new domain**: create a new sub-file, add struct + defaults + validate, wire into `AutoOrthoConfig` with `#[serde(flatten)]` (flat keys) — or `#[serde(default)]` nested (e.g. `fallback`, `streaming`) when field names would collide under flatten (`streaming.provider` vs `tile.provider`); add to this index
 - **Validation**: sub-config `validate()` methods are called from `AutoOrthoConfig::validate()`. Add validation at the sub-config level, not the root.
 
 ## Verification

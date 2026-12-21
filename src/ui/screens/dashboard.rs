@@ -67,6 +67,25 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     );
     let xp_status = status_indicator("X-Plane Tracker", state.services.xplane_tracker, &None);
 
+    // Streaming service row (bead-wct): live queue state + position feed,
+    // with its own toggle so streaming can run (or stop) independently.
+    let streamer_detail = streamer_detail_text(state.services.streamer_live.as_ref());
+    let streamer_status = status_indicator("Streamer", state.services.streamer, &streamer_detail);
+    let streamer_btn = match state.services.streamer {
+        ServiceStatus::Running => button(text(format!("{} Stop Streamer", ICON_STOP)).size(13))
+            .padding([4, 12])
+            .style(button::danger)
+            .on_press(Message::StopStreamer),
+        ServiceStatus::Starting => button(text("Starting...").size(13)).padding([4, 12]),
+        _ => button(text(format!("{} Start Streamer", ICON_PLAY)).size(13))
+            .padding([4, 12])
+            .style(button::success)
+            .on_press(Message::StartStreamer),
+    };
+    let streamer_row = row![streamer_status, streamer_btn]
+        .spacing(12)
+        .align_y(iced::Alignment::Center);
+
     // Mount tile-request activity: pulses only on X-Plane reads (prefetch and
     // the tile healer never enter the mount read path)
     let now_ms = std::time::SystemTime::now()
@@ -91,6 +110,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         rule::horizontal(1),
         web_status,
         xp_status,
+        streamer_row,
         mount_requests_row,
     ]
     .spacing(6);
@@ -312,7 +332,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 fn status_indicator<'a>(
     label: &'a str,
     status: ServiceStatus,
-    url: &'a Option<String>,
+    url: &Option<String>,
 ) -> Element<'a, Message> {
     let status_color = match status {
         ServiceStatus::Stopped => iced::Color::from_rgb(0.5, 0.5, 0.5),
@@ -342,6 +362,30 @@ fn config_row(label: &'static str, value: String) -> Element<'static, Message> {
     ]
     .spacing(8)
     .into()
+}
+
+/// Detail text for the Streaming status row: queue state from the latest
+/// gate snapshot plus the live position feed (bead-wct). None when the
+/// streamer has no live state (stopped or not started).
+pub(crate) fn streamer_detail_text(
+    live: Option<&crate::ui::service_state::StreamerLive>,
+) -> Option<String> {
+    let live = live?;
+    let mut parts = Vec::new();
+    if let Some(gs) = &*live.latest.lock() {
+        parts.push(format!("{}/{} tiles filled", gs.done, gs.total));
+        if gs.ready {
+            parts.push("ready".to_string());
+        }
+    }
+    // PositionStore uses a std Mutex (poisonable); degrade gracefully rather
+    // than panicking the render thread.
+    let pos = live.pos.lock().ok().and_then(|g| g.as_ref().copied());
+    match pos {
+        Some(p) => parts.push(format!("{:.2}, {:.2}", p.lat, p.lon)),
+        None => parts.push("waiting for position".to_string()),
+    }
+    Some(parts.join(" · "))
 }
 
 /// Dashboard label for mount tile-request activity (X-Plane reads only).
@@ -385,6 +429,51 @@ mod tests {
         assert!(
             text.contains("No requests"),
             "never-requested label: {text}"
+        );
+    }
+
+    #[test]
+    fn test_streamer_detail_text_none_when_not_started() {
+        assert_eq!(streamer_detail_text(None), None);
+    }
+
+    #[test]
+    fn test_streamer_detail_text_shows_queue_and_position() {
+        use crate::streamer::{GateStatus, PosPacket};
+        use crate::ui::service_state::StreamerLive;
+        let live = StreamerLive {
+            gate_addr: "127.0.0.1:4390".parse().unwrap(),
+            pos: std::sync::Arc::new(std::sync::Mutex::new(Some(PosPacket {
+                lat: -33.94,
+                lon: 151.18,
+                gs_mps: 120.0,
+                track_deg: 90.0,
+            }))),
+            latest: std::sync::Arc::new(parking_lot::Mutex::new(Some(GateStatus {
+                ready: true,
+                done: 12,
+                total: 109,
+            }))),
+        };
+        assert_eq!(
+            streamer_detail_text(Some(&live)),
+            Some("12/109 tiles filled · ready · -33.94, 151.18".to_string())
+        );
+    }
+
+    #[test]
+    fn test_streamer_detail_text_waiting_for_position() {
+        // Before the plugin's first AOPOS the row must say so rather than
+        // show a bogus position or queue state.
+        use crate::ui::service_state::StreamerLive;
+        let live = StreamerLive {
+            gate_addr: "127.0.0.1:4390".parse().unwrap(),
+            pos: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            latest: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+        };
+        assert_eq!(
+            streamer_detail_text(Some(&live)),
+            Some("waiting for position".to_string())
         );
     }
 }

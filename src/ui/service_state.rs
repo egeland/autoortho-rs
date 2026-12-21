@@ -4,7 +4,19 @@
 //! Service status state for backend services.
 //!
 //! This module encapsulates the UI state for tracking the status of
-//! backend services (web server, X-Plane tracker).
+//! backend services (web server, X-Plane tracker, streamer).
+
+/// Live streamer status, shared between the GUI and the 1 Hz status poller
+/// (bead-wct). Cheap to clone: everything behind Arcs.
+#[derive(Debug, Clone)]
+pub struct StreamerLive {
+    /// Address the gate query server bound.
+    pub gate_addr: std::net::SocketAddr,
+    /// Latest aircraft position from the plugin's AOPOS feed.
+    pub pos: crate::streamer::PositionStore,
+    /// Latest gate snapshot, refreshed by the status poller.
+    pub latest: std::sync::Arc<parking_lot::Mutex<Option<crate::streamer::GateStatus>>>,
+}
 
 /// Runtime service status
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -37,6 +49,10 @@ pub struct ServiceState {
     pub web_server: ServiceStatus,
     pub web_server_url: Option<String>,
     pub xplane_tracker: ServiceStatus,
+    /// Streamer service (`autoortho stream` semantics, in-process).
+    pub streamer: ServiceStatus,
+    /// Live status while the streamer runs; None when stopped.
+    pub streamer_live: Option<StreamerLive>,
 }
 
 impl Default for ServiceState {
@@ -51,6 +67,8 @@ impl ServiceState {
             web_server: ServiceStatus::Stopped,
             web_server_url: None,
             xplane_tracker: ServiceStatus::Stopped,
+            streamer: ServiceStatus::Stopped,
+            streamer_live: None,
         }
     }
 
@@ -69,9 +87,22 @@ impl ServiceState {
         self.xplane_tracker = status;
     }
 
+    /// Set streamer status.
+    pub fn set_streamer(&mut self, status: ServiceStatus) {
+        self.streamer = status;
+    }
+
+    /// Mark the streamer stopped and drop its live status.
+    pub fn stop_streamer(&mut self) {
+        self.streamer = ServiceStatus::Stopped;
+        self.streamer_live = None;
+    }
+
     /// Whether any backend service is running.
     pub fn any_running(&self) -> bool {
-        self.web_server.is_running() || self.xplane_tracker.is_running()
+        self.web_server.is_running()
+            || self.xplane_tracker.is_running()
+            || self.streamer.is_running()
     }
 
     /// Get web server status label.
@@ -82,6 +113,11 @@ impl ServiceState {
     /// Get X-Plane tracker status label.
     pub fn xplane_tracker_label(&self) -> &'static str {
         self.xplane_tracker.label()
+    }
+
+    /// Get streamer status label.
+    pub fn streamer_label(&self) -> &'static str {
+        self.streamer.label()
     }
 }
 
@@ -94,6 +130,33 @@ mod tests {
         let state = ServiceState::new();
         assert_eq!(state.web_server, ServiceStatus::Stopped);
         assert_eq!(state.xplane_tracker, ServiceStatus::Stopped);
+        assert_eq!(state.streamer, ServiceStatus::Stopped);
+        assert!(state.streamer_live.is_none());
+        assert!(!state.any_running());
+    }
+
+    #[test]
+    fn test_streamer_running_counts_as_service() {
+        // The Tick subscription keys off any_running: a running streamer must
+        // keep the dashboard refreshing its live status row.
+        let mut state = ServiceState::new();
+        state.set_streamer(ServiceStatus::Running);
+        assert!(state.any_running());
+        assert_eq!(state.streamer_label(), "Running");
+    }
+
+    #[test]
+    fn test_stop_streamer_drops_live_status() {
+        let mut state = ServiceState::new();
+        state.set_streamer(ServiceStatus::Running);
+        state.streamer_live = Some(StreamerLive {
+            gate_addr: "127.0.0.1:4390".parse().unwrap(),
+            pos: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            latest: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+        });
+        state.stop_streamer();
+        assert_eq!(state.streamer, ServiceStatus::Stopped);
+        assert!(state.streamer_live.is_none());
         assert!(!state.any_running());
     }
 

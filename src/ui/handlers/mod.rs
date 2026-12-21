@@ -217,7 +217,8 @@ pub use scenery::{
     handle_regions_load_failed, handle_regions_loaded, handle_uninstall_region,
 };
 pub use services::{
-    handle_services_failed, handle_services_started, handle_start_services, handle_stop_services,
+    handle_services_failed, handle_services_started, handle_start_services, handle_start_streamer,
+    handle_stop_services, handle_stop_streamer, handle_streamer_failed, handle_streamer_started,
 };
 pub use setup::{
     handle_browse_cache_dir, handle_browse_scenery_download_dir, handle_browse_xplane_path,
