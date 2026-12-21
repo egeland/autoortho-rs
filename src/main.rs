@@ -435,7 +435,7 @@ async fn run_scenery_install(
     println!("{link_msg}");
     println!(
         "Installed packs are in {} — run 'autoortho prepare --pack <pack> --cover-pack' for total coverage.",
-        data_scenery.display()
+        data_scenery.join("scenery").display()
     );
     Ok(())
 }

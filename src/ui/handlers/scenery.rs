@@ -262,6 +262,7 @@ pub fn handle_cover_pack(app: &mut AutoOrthoApp, region_id: String) -> Task<Mess
         return Task::none();
     }
     let pack_dir = crate::scenery::paths::scenery_data_dir(&app.state.config.cache_dir)
+        .join("scenery")
         .join(format!("z_ao_{region_id}"));
     if !pack_dir.exists() {
         app.state.scenery.status =

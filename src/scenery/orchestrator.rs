@@ -260,12 +260,16 @@ pub async fn download_and_install_packages(
 /// `<Custom Scenery>/z_ao_<region>` -> `<data>/scenery/z_ao_<region>` and
 /// append the pack to scenery_packs.ini (end of file — ortho packs sit below
 /// airports/landmarks). Idempotent. Windows junctions need no admin rights.
+///
+/// `data_dir` is the install data root (`scenery_data_dir(cache_dir)`): the
+/// same directory that holds `<region>_info.json` and the `scenery/` level
+/// where `download_and_install_packages` extracts the packs.
 pub fn link_region_into_xplane(
     region_id: &str,
-    data_scenery_dir: &Path,
+    data_dir: &Path,
     xplane_dir: &Path,
 ) -> Result<String, String> {
-    let source = data_scenery_dir.join(format!("z_ao_{region_id}"));
+    let source = data_dir.join("scenery").join(format!("z_ao_{region_id}"));
     if !source.exists() {
         return Err(format!("installed pack not found: {}", source.display()));
     }
@@ -313,6 +317,44 @@ pub fn link_region_into_xplane(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
+
+    /// The link must point at where packs ACTUALLY land: the orchestrator
+    /// extracts zips to `<data>/scenery/z_ao_<region>`, so the junction
+    /// source has to include the `scenery/` level (bead-osh pack-path fix).
+    #[test]
+    fn test_link_region_into_xplane_points_at_scenery_subdir() {
+        let tmp = TempDir::new().unwrap();
+        let pack = tmp.path().join("scenery").join("z_ao_na");
+        std::fs::create_dir_all(pack.join("terrain")).unwrap();
+        let xplane = tmp.path().join("xplane");
+        std::fs::create_dir_all(xplane.join("Custom Scenery")).unwrap();
+        // Real X-Plane installs always ship a scenery_packs.ini; the linker
+        // appends to it rather than creating one.
+        std::fs::write(xplane.join("Custom Scenery").join("scenery_packs.ini"), "").unwrap();
+
+        let msg = link_region_into_xplane("na", tmp.path(), &xplane).unwrap();
+        assert!(msg.contains("z_ao_na"), "msg: {msg}");
+
+        let link = xplane.join("Custom Scenery").join("z_ao_na");
+        assert!(link.symlink_metadata().is_ok(), "link not created");
+        assert_eq!(std::fs::read_link(&link).unwrap(), pack);
+        assert!(link.join("terrain").is_dir(), "pack reachable through link");
+
+        let ini = std::fs::read_to_string(xplane.join("Custom Scenery").join("scenery_packs.ini"))
+            .unwrap();
+        assert!(ini.contains("Custom Scenery/z_ao_na"), "ini: {ini}");
+    }
+
+    /// A missing install must fail loudly, not create a dangling junction.
+    #[test]
+    fn test_link_region_into_xplane_missing_pack_errors() {
+        let tmp = TempDir::new().unwrap();
+        let xplane = tmp.path().join("xplane");
+        std::fs::create_dir_all(xplane.join("Custom Scenery")).unwrap();
+        let err = link_region_into_xplane("na", tmp.path(), &xplane).unwrap_err();
+        assert!(err.contains("installed pack not found"), "err: {err}");
+    }
 
     #[test]
     fn test_download_progress_defaults() {
