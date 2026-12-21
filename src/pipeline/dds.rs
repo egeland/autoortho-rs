@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn test_build_dds_4096_bc1_size() {
-        // This is the critical size that FUSE getattr returns
+        // Full DDS file size (header + mipmaps) for a 4096×4096 BC1 tile
         let builder = DdsBuilder::new(4096, 4096, DdsFormat::BC1);
         let total = builder.total_size();
         assert!(total > 10_000_000); // ~11MB

@@ -32,7 +32,6 @@ serde_json = "1.0"
 regex = "1.12"
 zstd = "0.13"
 lru = "0.18"
-crossbeam-channel = "0.5"
 dirs = "6.0"
 log = "0.4"
 tracing = "0.1.44"
@@ -46,14 +45,7 @@ parking_lot = "0.12"
 
 # Web
 axum = { version = "0.8", features = ["ws"] }
-tower = "0.5"
-tower-http = { version = "0.7", features = ["cors", "trace"] }
-tokio-tungstenite = "0.29"
-hyper = "1.10"
-hyper-util = "0.1"
-http-body-util = "0.1"
 futures-util = "0.3"
-http = "1"
 
 # UI
 iced = { version = "0.14", features = ["debug", "image", "tokio"] }
@@ -66,7 +58,6 @@ open = "5.3"
 rfd = "0.17"
 toml = "1.1"
 chrono = "0.4"
-uuid = { version = "1.23", features = ["v4", "serde"] }
 
 # JPEG/image
 image = "0.25"

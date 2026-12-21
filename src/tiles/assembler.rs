@@ -1,7 +1,8 @@
 //! Tile assembler: composes 16×16 JPEG chunks into a complete DDS tile.
 //!
 //! This is the core pipeline that sits between the tile fetcher (which provides
-//! individual 256×256 JPEG chunks) and the FUSE filesystem (which serves DDS files).
+//! individual 256×256 JPEG chunks) and the DDS output (materialized as real
+//! files into X-Plane scenery packs).
 //!
 //! The pipeline:
 //! 1. Collect 16×16 = 256 JPEG chunks for a tile at a given zoom level

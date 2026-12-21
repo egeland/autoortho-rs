@@ -3,7 +3,7 @@
 
 //! Tile cache: memory LRU + disk cache with upserving.
 //!
-//! `TileCache` encapsulates the two-layer cache used by `DdsFileSystem`:
+//! `TileCache` encapsulates the two-layer cache used by tile resolution:
 //! - **Memory cache**: LRU of generated DDS tiles (fast, bounded)
 //! - **Disk cache**: zstd-compressed DDS files (persistent, larger)
 //!
@@ -20,8 +20,8 @@ use tracing::debug;
 
 /// In-memory tile cache with disk backing and upserving.
 ///
-/// This struct owns the two-layer cache previously inlined in `DdsFileSystem`.
-/// It is fully testable without FUSE or network access.
+/// This struct owns the two-layer cache.
+/// It is fully testable without network access.
 pub struct TileCache {
     /// In-memory LRU cache of generated DDS tiles (tile_key → DDS bytes)
     memory: RwLock<LruCache<String, Arc<Vec<u8>>>>,

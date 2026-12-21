@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Shared tile progress state for the status bar.
-/// Updated by DdsFileSystem during tile generation, read by UI.
+/// Updated by TileGenerator during tile generation, read by UI.
 #[derive(Debug)]
 pub struct TileProgress {
     /// Whether a tile is currently being generated
@@ -123,10 +123,7 @@ pub struct AppState {
     pub dds_cache_size_bytes: u64,
     pub dds_cache: Option<std::sync::Arc<parking_lot::Mutex<crate::pipeline::cache::DdsCache>>>,
 
-    // Mount tile-request activity (X-Plane reads, for dashboard indicator)
     pub stats: std::sync::Arc<crate::stats::StatsStore>,
-    pub mount_requests: u64,
-    pub mount_last_request_ms: u64,
 
     // SimBrief flight plan
     pub simbrief: crate::ui::simbrief_state::SimBriefState,
@@ -137,7 +134,7 @@ pub struct AppState {
     // Route prefetch state
     pub prefetch: crate::ui::prefetch_state::PrefetchState,
 
-    // Tile progress (shared with DdsFileSystem)
+    // Tile progress (shared with TileGenerator)
     pub tile_progress: Arc<TileProgress>,
 }
 
@@ -200,8 +197,6 @@ impl AppState {
             dds_cache_size_bytes: 0,
             dds_cache: None,
             stats: Arc::new(crate::stats::StatsStore::new()),
-            mount_requests: 0,
-            mount_last_request_ms: 0,
             simbrief: Default::default(),
             dev_test: crate::ui::dev_test_state::DevTestState::new(),
             prefetch: crate::ui::prefetch_state::PrefetchState::new(),

@@ -1,7 +1,7 @@
-//! Tile generation pipeline extracted from DdsFileSystem.
+//! Tile generation pipeline.
 //!
 //! Owns the fetch → decode → compose → compress → DDS pipeline.
-//! Independently testable without FUSE or pass-through concerns.
+//! Independently testable without a live filesystem or network.
 
 use crate::pipeline::dds::DdsFormat;
 use crate::tiles::assembler::{AssemblyConfig, AssemblyResult, assemble_tile};

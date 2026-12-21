@@ -5,8 +5,9 @@
 //! `/textures/3232_2176_BI16.dds` into `(row, col, maptype, zoom)`.
 //!
 //! This is the single source of truth for the tile path format. It lived in
-//! `fuse` before the plugin-gated backend (docs/adr/plugin-real-files-backend.md);
-//! it must survive fuse deletion, so it lives here and `fuse` re-exports it.
+//! the removed `fuse` module; after the plugin-gated backend
+//! (docs/adr/plugin-real-files-backend.md) it lives here so every backend
+//! parses X-Plane tile paths the same way.
 
 use regex::Regex;
 

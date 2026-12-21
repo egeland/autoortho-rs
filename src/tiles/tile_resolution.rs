@@ -5,7 +5,7 @@
 //!
 //! Orchestrates the full tile resolution flow:
 //! cache check → fallback → generate → cache store.
-//! Extracted from `DdsFileSystem` for testability and locality.
+//! Used by the real-files materializer and the streamer worker.
 
 use crate::pipeline::cache::DdsCacheMetadata;
 use crate::services::{FallbackService, StatsService};
@@ -27,7 +27,6 @@ pub struct ResolvedTile {
 
 /// Orchestrates tile resolution: cache → fallback → generate → store.
 ///
-/// Owns the resolution pipeline previously inlined in `DdsFileSystem::read_dds`.
 /// Composes `TileCache`, `TileGenerator`, `FallbackService`, and `StatsService`.
 pub struct TileResolution {
     tile_cache: Arc<TileCache>,

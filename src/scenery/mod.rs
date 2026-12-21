@@ -5,8 +5,9 @@
 //!
 //! AutoOrtho scenery packs are distributed via GitHub releases from
 //! the autoortho-scenery repository. Each pack contains pre-built DSF
-//! files that define tile coverage — AutoOrtho generates the actual
-//! DDS textures on-the-fly via FUSE.
+//! files that define tile coverage — AutoOrtho materializes the actual
+//! DDS textures as real files into installed scenery packs
+//! (see docs/adr/plugin-real-files-backend.md).
 
 pub mod discovery;
 pub mod download;

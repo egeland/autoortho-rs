@@ -73,32 +73,6 @@ pub async fn run_tracker(
     }
 }
 
-/// Spawn the tracker loop wired to a broadcast shutdown channel.
-///
-/// Headless mount mode uses `broadcast` for shutdown (web server, healer,
-/// Ctrl+C), while `run_tracker` expects a `watch` channel; this bridges the
-/// two so the mount path gets live X-Plane telemetry too.
-pub fn spawn_tracker(
-    tracker: Arc<dyn FlightDataTracker>,
-    xplane_addr: SocketAddr,
-    shutdown_rx: tokio::sync::broadcast::Receiver<()>,
-) -> tokio::task::JoinHandle<()> {
-    let (watch_tx, watch_rx) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
-        let mut rx = shutdown_rx;
-        loop {
-            match rx.recv().await {
-                Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                    let _ = watch_tx.send(true);
-                    break;
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-            }
-        }
-    });
-    tokio::spawn(run_tracker(tracker, xplane_addr, watch_rx))
-}
-
 async fn connect_and_track(
     tracker: &dyn FlightDataTracker,
     addr: SocketAddr,
@@ -205,13 +179,12 @@ mod tests {
         fn clear_averages(&self) {}
     }
 
-    /// Headless mount mode only has a broadcast shutdown channel, while
-    /// run_tracker wants a watch channel. spawn_tracker must bridge the two
-    /// and feed received RREF data into the tracker — otherwise the mount
-    /// path has no live flight data (night exclusion, position-aware
-    /// prefetch and dynamic zoom stay dead).
+    /// `run_tracker` is the production telemetry loop (GUI + `autoortho
+    /// stream`): it must subscribe to X-Plane, feed RREF responses into the
+    /// tracker, and terminate when the watch channel fires. Without this the
+    /// recv/shutdown paths have no integration coverage.
     #[tokio::test]
-    async fn test_spawn_tracker_feeds_updates_and_shuts_down_on_broadcast() {
+    async fn test_run_tracker_feeds_updates_and_shuts_down_on_watch() {
         // Fake X-Plane: stream a valid RREF response (index 0 = 42.5) so the
         // tracker's recv loop wakes promptly and shutdown is observed fast.
         let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -229,9 +202,9 @@ mod tests {
         });
 
         let store = Arc::new(StubTracker::default());
-        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
-        let handle = spawn_tracker(store.clone(), server_addr, shutdown_rx);
+        let handle = tokio::spawn(run_tracker(store.clone(), server_addr, shutdown_rx));
 
         // Tracker must receive the streamed RREF data
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -245,11 +218,11 @@ mod tests {
         }
         assert_eq!(*store.updates.lock().unwrap(), vec![(0, 42.5)]);
 
-        // Broadcast shutdown must terminate the loop
-        let _ = shutdown_tx.send(());
+        // Watch shutdown must terminate the loop
+        let _ = shutdown_tx.send(true);
         tokio::time::timeout(Duration::from_secs(5), handle)
             .await
-            .expect("tracker task did not shut down on broadcast")
+            .expect("tracker task did not shut down on watch")
             .unwrap();
         server_task.abort();
     }

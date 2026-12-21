@@ -249,13 +249,13 @@ Pre-download tiles for SimBrief flight plans:
 2. Lower zoom range
 3. Close other memory-heavy apps
 
-### Permission Denied (macOS/Linux)
+### Permission Denied (macOS/Linux/Windows)
 
 **Symptom:** "Permission denied" errors
 
 **Solutions:**
-1. Install macFUSE/Dokan2 properly
-2. Grant extension permissions in system settings
+1. Check write permissions on the tile cache and scenery data directories
+2. On Windows: check permissions on X-Plane's `Custom Scenery` folder (installed packs are junctioned there)
 3. Run as standard user (not root)
 
 ## Keyboard Shortcuts

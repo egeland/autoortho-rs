@@ -483,11 +483,6 @@ impl AutoOrthoApp {
                     self.state.prefetch.waypoint_status =
                         self.state.prefetch.waypoint_progress.get_all();
                 }
-
-                // Poll mount tile-request activity for the dashboard indicator
-                let snap = self.state.stats.snapshot();
-                self.state.mount_requests = snap.mount_requests;
-                self.state.mount_last_request_ms = snap.last_mount_request_ms;
             }
             Message::OpenMapInBrowser => {
                 if let Some(ref url) = self.state.services.web_server_url {
@@ -533,7 +528,7 @@ impl AutoOrthoApp {
         ];
 
         // Tick every 500ms while downloads, tile progress, prefetch is active,
-        // or services are running (keeps the mount tile-request indicator fresh)
+        // or services are running
         let tile_progress_active = self
             .state
             .tile_progress
@@ -1570,7 +1565,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_start_services_skips_mount_when_no_xplane_path() {
+    async fn test_start_services_with_no_xplane_path() {
         let mut config = AutoOrthoConfig::default();
         config.xplane_path = "".to_string(); // Not configured
         // Use temp directory for cache to avoid polluting user environment
@@ -1585,7 +1580,7 @@ mod tests {
 
         assert!(
             result.is_ok(),
-            "Services should start without FUSE when no X-Plane path: {:?}",
+            "Services should start when no X-Plane path is configured: {:?}",
             result.err()
         );
         let (url, _tracker, _tile_progress, _dds_cache, _stats) = result.unwrap();
@@ -1607,29 +1602,12 @@ mod tests {
         // Use port 0 to get a random available port
         let result = start_all_services(0, "127.0.0.1", 49000, config, shutdown_rx).await;
 
-        // Web server + tracker should start; no mount involved anymore.
+        // Web server + tracker should start.
         assert!(
             result.is_ok(),
-            "Services should start without any mount: {:?}",
+            "Services should start without an X-Plane installation: {:?}",
             result.err()
         );
-    }
-
-    #[test]
-    fn test_tick_updates_mount_request_activity() {
-        // The dashboard "X-Plane Tile Requests" indicator needs Tick to pull
-        // the latest mount request count/timestamp out of the shared stats
-        // store, otherwise a cache-hit-only flight would never pulse it.
-        setup_test_runtime();
-        let mut app = AutoOrthoApp::new();
-
-        app.state.stats.record_mount_request();
-        assert_eq!(app.state.mount_requests, 0, "pre-Tick: not yet polled");
-
-        let _ = app.update(Message::Tick);
-
-        assert_eq!(app.state.mount_requests, 1);
-        assert!(app.state.mount_last_request_ms > 0);
     }
 
     #[test]

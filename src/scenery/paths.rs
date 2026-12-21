@@ -13,14 +13,15 @@ pub fn custom_scenery_path(xplane_path: &str) -> PathBuf {
     PathBuf::from(xplane_path).join("Custom Scenery")
 }
 
-/// FUSE mount point, derived from `xplane_path`.
-/// This is the scenery pack root directory that X-Plane accesses.
+/// Legacy FUSE-era scenery pack root, derived from `xplane_path`.
+/// Kept for startup migration of pre-real-files installs
+/// (see `AppState::run_startup_migration`).
 pub fn mount_dir(xplane_path: &str) -> PathBuf {
     custom_scenery_path(xplane_path).join("z_autoortho")
 }
 
 /// Scenery data directory for real files (DSF, metadata, etc.).
-/// Lives outside the mount point to avoid filesystem recursion.
+/// Lives outside the X-Plane scenery directory to avoid filesystem recursion.
 pub fn scenery_data_dir(cache_dir: &str) -> PathBuf {
     PathBuf::from(cache_dir).join("scenery").join("z_autoortho")
 }
