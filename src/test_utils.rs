@@ -95,6 +95,61 @@ impl TileProvider for FailingProvider {
     }
 }
 
+/// Encode a solid-colour 256×256 JPEG — the size the tile assembler expects
+/// per chunk. A tile composed from these chunks is complete (no fallback fill).
+pub fn valid_chunk_jpeg() -> Vec<u8> {
+    use image::{DynamicImage, RgbaImage};
+    let img = RgbaImage::from_pixel(256, 256, image::Rgba([128, 64, 32, 255]));
+    let mut buf = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut buf);
+    DynamicImage::ImageRgba8(img)
+        .write_to(&mut cursor, image::ImageFormat::Jpeg)
+        .expect("failed to encode test JPEG");
+    buf
+}
+
+/// Tile provider whose success is toggled at runtime. While `fail` is set it
+/// returns a network error — chunks fall back and are NOT cached by the
+/// fetcher (mirroring a provider throttle that can recover). Once cleared it
+/// returns valid 256×256 chunk JPEGs. Models a throttled-then-recovered
+/// provider so the healer's regenerate path can be exercised end to end.
+pub struct FlakyProvider {
+    fail: std::sync::atomic::AtomicBool,
+}
+
+impl FlakyProvider {
+    pub fn new(fail: bool) -> Self {
+        Self {
+            fail: std::sync::atomic::AtomicBool::new(fail),
+        }
+    }
+
+    pub fn set_fail(&self, fail: bool) {
+        self.fail.store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl TileProvider for FlakyProvider {
+    fn fetch(
+        &self,
+        _row: u32,
+        _col: u32,
+        _zoom: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TileProviderError>> + Send + '_>> {
+        Box::pin(async {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(TileProviderError::NetworkError("throttled".into()))
+            } else {
+                Ok(valid_chunk_jpeg())
+            }
+        })
+    }
+
+    fn name(&self) -> &str {
+        "Flaky"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

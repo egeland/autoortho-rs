@@ -23,6 +23,10 @@ pub struct ResolvedTile {
     pub cache_hit: bool,
     /// Whether fallback was used.
     pub used_fallback: bool,
+    /// Whether the tile has chunks filled with fallback color (incomplete).
+    /// The healer uses this to find tiles worth re-generating; the file
+    /// bridge uses it to avoid overwriting good pack files with worse ones.
+    pub needs_healing: bool,
 }
 
 /// Orchestrates tile resolution: cache → fallback → generate → store.
@@ -91,6 +95,10 @@ impl TileResolution {
                 data: dds_arc.as_ref().clone(),
                 cache_hit: true,
                 used_fallback: false,
+                needs_healing: self
+                    .tile_cache
+                    .disk_metadata(&tile_key)
+                    .is_some_and(|m| m.needs_healing()),
             });
         }
 
@@ -112,6 +120,7 @@ impl TileResolution {
                 data: fallback_data,
                 cache_hit: false,
                 used_fallback: true,
+                needs_healing: false,
             });
         }
         if let Some(ref stats) = self.stats {
@@ -163,6 +172,7 @@ impl TileResolution {
 
         // Write to disk cache and store in memory
         let tile_size = 4096u32;
+        let needs_healing = !result.failed_indices.is_empty();
         let metadata = DdsCacheMetadata {
             v: 3,
             w: tile_size,
@@ -194,6 +204,7 @@ impl TileResolution {
             // The fallback service was not used; the generator filled missing
             // chunks with the fallback color (logged separately as a warning).
             used_fallback: false,
+            needs_healing,
         })
     }
 
@@ -360,5 +371,55 @@ mod tests {
         let data = vec![1, 2, 3];
         let sliced = TileResolution::slice_range(&data, 10, 5);
         assert!(sliced.is_empty());
+    }
+
+    fn disk_resolution_with(
+        tmp: &tempfile::TempDir,
+        provider: std::sync::Arc<dyn crate::tiles::provider::TileProvider>,
+    ) -> TileResolution {
+        // High rate limit: tests exercise the heal/resolve logic, not the
+        // provider rate limiter (which has its own tests). At the 5 rps
+        // default, 256 chunk fetches would take ~51s per tile.
+        let fetcher =
+            crate::tiles::fetcher::TileFetcher::with_rate_limit(provider, "ARC", 10_000.0);
+        let generator =
+            std::sync::Arc::new(TileGenerator::new(std::sync::Arc::new(fetcher), "ARC"));
+        let dds_cache =
+            crate::pipeline::cache::DdsCache::new(tmp.path().join("dds"), 64 * 1024 * 1024);
+        let cache = std::sync::Arc::new(TileCache::with_disk(64, dds_cache));
+        TileResolution::new(cache, generator)
+    }
+
+    /// A tile whose chunks all fell back must be flagged `needs_healing` so
+    /// the healer (and the file bridge) can find it; a fully-composed tile
+    /// must not be. Cache hits must preserve the flag from metadata.
+    #[tokio::test]
+    async fn test_resolve_flags_needs_healing() {
+        let tmp = crate::test_utils::temp_dir();
+        let provider = std::sync::Arc::new(crate::test_utils::FlakyProvider::new(true));
+        let res = disk_resolution_with(&tmp, provider.clone());
+
+        // Throttled: every chunk fails -> incomplete.
+        let incomplete = res.resolve(100, 200, "BI", 16).await.unwrap();
+        assert!(
+            incomplete.needs_healing,
+            "all-chunks-failed tile must be flagged"
+        );
+
+        // Cache hit on the incomplete tile must still report needs_healing.
+        let hit = res.resolve(100, 200, "BI", 16).await.unwrap();
+        assert!(hit.cache_hit);
+        assert!(
+            hit.needs_healing,
+            "cache hit on incomplete tile must stay flagged"
+        );
+
+        // Provider recovers -> a fresh tile composes fully -> not flagged.
+        provider.set_fail(false);
+        let complete = res.resolve(300, 400, "BI", 16).await.unwrap();
+        assert!(
+            !complete.needs_healing,
+            "fully composed tile must not be flagged"
+        );
     }
 }

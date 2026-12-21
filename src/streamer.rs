@@ -714,6 +714,19 @@ pub async fn start_service(
         shutdown.clone(),
     ));
 
+    // Background tile healer (bead-ovk): re-generates incomplete disk-cached
+    // tiles and refreshes the materialized pack files once a tile is complete.
+    // Gentle trickle on the same watch shutdown as the worker/tracker. Not
+    // stored in StreamService: it exits on shutdown and a mid-pass healer
+    // must not delay join().
+    crate::tiles::healer::spawn_healer(
+        source.clone(),
+        packs.clone(),
+        shutdown.clone(),
+        crate::tiles::healer::INITIAL_DELAY,
+        crate::tiles::healer::PASS_INTERVAL,
+    );
+
     // Materialization worker: position store (plugin feed) first, then the
     // primary area fallback until the first datagram arrives.
     let worker = tokio::spawn(run_worker(

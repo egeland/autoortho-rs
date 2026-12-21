@@ -48,7 +48,10 @@ impl Chunk {
     }
 
     pub fn set_fetching(&mut self) -> Result<(), ChunkError> {
-        if self.state == ChunkState::Missing {
+        // Missing -> first fetch; Error -> retry after a failed fetch. The
+        // healer re-fetches incomplete tiles, so an error-state chunk must be
+        // recoverable without waiting for LRU eviction.
+        if self.state == ChunkState::Missing || self.state == ChunkState::Error {
             self.state = ChunkState::Fetching;
             Ok(())
         } else {
@@ -141,6 +144,25 @@ mod tests {
         assert!(chunk.set_fetching().is_ok());
         assert!(chunk.set_error().is_ok());
         assert_eq!(chunk.state(), ChunkState::Error);
+    }
+
+    #[test]
+    fn test_chunk_error_can_be_refetched() {
+        // A chunk that failed to fetch must be retryable: the healer
+        // re-fetches incomplete tiles, and without an Error -> Fetching
+        // transition the chunk stays stuck until LRU eviction happens to
+        // drop it — making healing depend on incidental cache pressure.
+        let mut chunk = Chunk::new(0, 0, "GO2".to_string(), 12);
+        assert!(chunk.set_fetching().is_ok());
+        assert!(chunk.set_error().is_ok());
+        assert_eq!(chunk.state(), ChunkState::Error);
+
+        assert!(
+            chunk.set_fetching().is_ok(),
+            "error-state chunk must be re-fetchable"
+        );
+        assert!(chunk.set_cached(vec![0xFF, 0xD8]).is_ok());
+        assert_eq!(chunk.state(), ChunkState::Cached);
     }
 
     #[test]
