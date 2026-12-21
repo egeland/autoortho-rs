@@ -14,6 +14,7 @@
 //! (e.g. the departure airport, given on the CLI) is used instead so the
 //! cold-start gate can open without X-Plane telemetry.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,8 +22,11 @@ use tokio::net::UdpSocket;
 use tracing::{debug, info, warn};
 
 use crate::scenery::materialize::{
-    MaterializeError, PackTile, TileSource, materialize_path, tile_overlaps_box,
+    MaterializeError, PackTile, TileSource, materialize_path, production_source, tile_overlaps_box,
 };
+use crate::tiles::tile_resolution::TileResolution;
+use crate::xplane::dataref::DatarefTracker;
+use crate::xplane::traits::FlightDataTracker;
 
 /// Gate query packet, byte-identical to tools/xplane-plugin gate.rs QUERY_PACKET.
 pub const GATE_QUERY_PACKET: &[u8; 5] = b"AOQ1\n";
@@ -531,6 +535,174 @@ pub async fn run_worker<S>(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Service entry point (bead-osh): the streamer daemon as a startable service,
+// shared by the `autoortho stream` CLI and (later) the GUI services screen.
+// ---------------------------------------------------------------------------
+
+/// Everything `start_service` needs to run the streamer.
+#[derive(Debug, Clone)]
+pub struct StreamConfig {
+    /// Pack roots to materialize from (each may contain `terrain/`; roots
+    /// without tiles are skipped).
+    pub packs: Vec<PathBuf>,
+    /// X-Plane RREF dataref endpoint.
+    pub xplane: SocketAddr,
+    /// UDP address the gate query server binds (port 0 = OS picks).
+    pub gate_bind: SocketAddr,
+    /// Tile provider name for real-imagery fetches (e.g. "ARC").
+    pub provider: String,
+    /// Primary area (e.g. departure airport) used until the first AOPOS
+    /// datagram or RREF position arrives; None = wait for telemetry.
+    pub fallback: Option<(f64, f64)>,
+    /// Candidates this far from the path ahead.
+    pub ahead_km: f64,
+    /// Readiness radius (gate opens when this zone is real).
+    pub ready_km: f64,
+}
+
+/// A running stream service: gate query server + materialization worker +
+/// RREF tracker. Signal shutdown through the watch receiver handed to
+/// `start_service`, then `join()` to reap the tasks.
+pub struct StreamService {
+    /// Address the gate server actually bound (differs from the config when
+    /// `gate_bind` used port 0).
+    pub gate_addr: SocketAddr,
+    /// Latest aircraft position from the plugin's AOPOS feed.
+    pub pos_store: PositionStore,
+    server: tokio::task::JoinHandle<std::io::Result<()>>,
+    worker: tokio::task::JoinHandle<()>,
+    tracker: tokio::task::JoinHandle<()>,
+}
+
+impl StreamService {
+    /// Await the gate server and worker after shutdown was signalled, and
+    /// drop the tracker (it polls on a 5 s timeout and would otherwise delay
+    /// exit when X-Plane is down).
+    pub async fn join(self) {
+        let _ = self.server.await;
+        let _ = self.worker.await;
+        self.tracker.abort();
+    }
+}
+
+/// Start the streamer service: loads the packs, spawns the RREF tracker,
+/// the gate query server and the materialization worker. Fails fast on a
+/// bad provider, unreadable packs or an unbindable gate address — nothing is
+/// spawned on error.
+pub async fn start_service(
+    config: StreamConfig,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<StreamService, String> {
+    let StreamConfig {
+        packs,
+        xplane,
+        gate_bind,
+        provider,
+        fallback,
+        ahead_km,
+        ready_km,
+    } = config;
+
+    let pack_set = load_packs(&packs).map_err(|e| format!("load packs: {e}"))?;
+    info!(
+        "streamer: {} pack tile definitions, gate on {gate_bind}, X-Plane at {xplane}",
+        pack_set.entries.len()
+    );
+
+    // Fail fast on a bad provider before anything is spawned.
+    let source: Arc<TileResolution> = Arc::new(production_source(&provider)?);
+
+    // Shared telemetry: the tracker feeds it, the gate status reads it.
+    let tracker: Arc<dyn FlightDataTracker> = Arc::new(DatarefTracker::new());
+    let tracker_task = tokio::spawn(crate::xplane::udp_loop::run_tracker(
+        tracker.clone(),
+        xplane,
+        shutdown.clone(),
+    ));
+
+    // Live aircraft position arrives as AOPOS datagrams from the gate plugin
+    // (SDK position feed; RREF is broken on XP12.4.5-b1 — bead-2gq).
+    let pos_store: PositionStore = Arc::new(std::sync::Mutex::new(None));
+
+    let socket = Arc::new(
+        UdpSocket::bind(gate_bind)
+            .await
+            .map_err(|e| format!("gate bind {gate_bind}: {e}"))?,
+    );
+    let gate_addr = socket
+        .local_addr()
+        .map_err(|e| format!("gate local_addr: {e}"))?;
+
+    // Gate query server: readiness over the current packs + position
+    // (plugin position wins, then RREF telemetry, then the primary area).
+    let status_packs = pack_set.clone();
+    let status_pos = pos_store.clone();
+    let status_pos2 = pos_store.clone();
+    let status_tracker = tracker.clone();
+    let server = tokio::spawn(serve_queries(
+        socket,
+        move || {
+            let packet = *status_pos.lock().unwrap();
+            let center = packet.as_ref().map(|p| (p.lat, p.lon)).or_else(|| {
+                let d = status_tracker.get_flight_data();
+                (d.connected && d.data_valid)
+                    .then_some((d.lat, d.lon))
+                    .or(fallback)
+            });
+            match center {
+                Some(c) => {
+                    let (track, gs) = packet
+                        .map(|p| (f64::from(p.track_deg), f64::from(p.gs_mps)))
+                        .unwrap_or((0.0, 0.0));
+                    let look = (gs * 90.0).clamp(2.0, AHEAD_LOOK_KM);
+                    let path = path_ahead(c.0, c.1, track as f32, look);
+                    let q = WorkQueue::new(&status_packs, c, &path, ready_km);
+                    q.status(tile_is_materialized)
+                }
+                None => GateStatus {
+                    ready: false,
+                    done: 0,
+                    total: 0,
+                },
+            }
+        },
+        move |bytes| {
+            if let Some(pos) = parse_position(bytes) {
+                info!(
+                    "position update: ({:.4}, {:.4}) gs {:.0} m/s track {:.0}",
+                    pos.lat, pos.lon, pos.gs_mps, pos.track_deg
+                );
+                *status_pos2.lock().unwrap() = Some(pos);
+            }
+        },
+        shutdown.clone(),
+    ));
+
+    // Materialization worker: position store (plugin feed) first, then the
+    // primary area fallback until the first datagram arrives.
+    let worker = tokio::spawn(run_worker(
+        source,
+        pack_set,
+        pos_store.clone(),
+        fallback,
+        WorkerConfig {
+            ahead_km,
+            ready_km,
+            move_threshold_km: 1.0, // recompute when the aircraft moves > 1 km
+        },
+        shutdown,
+    ));
+
+    Ok(StreamService {
+        gate_addr,
+        pos_store,
+        server,
+        worker,
+        tracker: tracker_task,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,6 +1124,72 @@ mod tests {
 
         // ZL16 tile: no finer parent — None.
         assert_eq!(copied_up_bytes(&dir, &parent), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The service must answer gate queries on its bound port and accept
+    /// AOPOS position datagrams — the exact contract streamer.exe had
+    /// before folding into the binary (bead-osh): query `AOQ1` ->
+    /// `AOR1 <ready> <done> <total>`, not-ready without a position,
+    /// ready once a position exists and nothing is pending.
+    #[tokio::test]
+    async fn test_start_service_gate_and_position_feed() {
+        let dir = temp_dir("svc");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let svc = start_service(
+            StreamConfig {
+                packs: vec![dir.clone()],                   // no terrain/ -> zero pack tiles
+                xplane: "127.0.0.1:14900".parse().unwrap(), // nothing listening
+                gate_bind: "127.0.0.1:0".parse().unwrap(),  // OS picks the port
+                provider: "ARC".into(),
+                fallback: None,
+                ahead_km: 3.0,
+                ready_km: 1.0,
+            },
+            shutdown_rx,
+        )
+        .await
+        .unwrap();
+
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.connect(svc.gate_addr).await.unwrap();
+        let mut buf = [0u8; 64];
+
+        // No position yet: the gate cannot open.
+        client.send(GATE_QUERY_PACKET).await.unwrap();
+        let n = tokio::time::timeout(tokio::time::Duration::from_secs(2), client.recv(&mut buf))
+            .await
+            .expect("no gate reply")
+            .unwrap();
+        assert_eq!(&buf[..n], b"AOR1 0 0 0\n");
+
+        // AOPOS datagram from the plugin updates the shared store.
+        client.send(b"AOPOS -33.94 151.18 120 90\n").await.unwrap();
+        let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(2);
+        loop {
+            let pos = *svc.pos_store.lock().unwrap();
+            if pos.is_some() || tokio::time::Instant::now() > deadline {
+                assert!(pos.is_some(), "AOPOS never reached pos_store");
+                let p = pos.unwrap();
+                assert_eq!((p.lat, p.lon), (-33.94, 151.18));
+                break;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+        }
+
+        // Position present + zero pack tiles: nothing pending -> ready.
+        client.send(GATE_QUERY_PACKET).await.unwrap();
+        let n = tokio::time::timeout(tokio::time::Duration::from_secs(2), client.recv(&mut buf))
+            .await
+            .expect("no second gate reply")
+            .unwrap();
+        assert_eq!(&buf[..n], b"AOR1 1 0 0\n");
+
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(tokio::time::Duration::from_secs(5), svc.join())
+            .await
+            .expect("service did not shut down");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

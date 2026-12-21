@@ -8,6 +8,7 @@ use autoortho_lib::tiles::fetcher::TileFetcher;
 use autoortho_lib::tiles::provider::ProviderFactory;
 use clap::{Parser, Subcommand};
 use std::error::Error;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::info;
@@ -130,6 +131,36 @@ enum Commands {
         #[arg(long)]
         xplane: PathBuf,
     },
+    /// Stream real DDS around the aircraft while X-Plane flies: answers the
+    /// gate plugin's readiness queries and materializes tiles in flight
+    /// (replaces the old streamer.exe daemon).
+    Stream {
+        /// Pack root to materialize from (repeatable).
+        /// Default: every installed z_ao_* region.
+        #[arg(long = "pack")]
+        packs: Vec<PathBuf>,
+        /// X-Plane RREF dataref endpoint
+        #[arg(long, default_value = "127.0.0.1:49000")]
+        xplane: SocketAddr,
+        /// Gate query server bind address
+        #[arg(long, default_value = "127.0.0.1:4390")]
+        gate_bind: SocketAddr,
+        /// Tile provider name (e.g. ARC)
+        #[arg(long, default_value = "ARC")]
+        provider: String,
+        /// Primary area latitude, used until the first position arrives
+        #[arg(long)]
+        lat: Option<f64>,
+        /// Primary area longitude, used until the first position arrives
+        #[arg(long)]
+        lon: Option<f64>,
+        /// Candidates this far from the path ahead (km)
+        #[arg(long, default_value_t = 3.0)]
+        ahead_km: f64,
+        /// Readiness radius (km)
+        #[arg(long, default_value_t = 1.0)]
+        ready_km: f64,
+    },
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -169,6 +200,28 @@ fn main() -> Result<(), Box<dyn Error>> {
         } => {
             let rt = tokio::runtime::Runtime::new()?;
             return rt.block_on(run_scenery_install(&region, &packages, &xplane, &config));
+        }
+        Commands::Stream {
+            packs,
+            xplane,
+            gate_bind,
+            provider,
+            lat,
+            lon,
+            ahead_km,
+            ready_km,
+        } => {
+            let rt = tokio::runtime::Runtime::new()?;
+            return rt.block_on(run_stream(
+                packs,
+                xplane,
+                gate_bind,
+                &provider,
+                lat.zip(lon),
+                ahead_km,
+                ready_km,
+                &config,
+            ));
         }
         Commands::Prepare {
             pack,
@@ -437,6 +490,60 @@ async fn run_scenery_install(
         "Installed packs are in {} — run 'autoortho prepare --pack <pack> --cover-pack' for total coverage.",
         data_scenery.join("scenery").display()
     );
+    Ok(())
+}
+
+/// Stream service (bead-osh): the old streamer.exe daemon as a subcommand.
+/// With no `--pack`, every installed z_ao_* region is used (the same
+/// `<data>/scenery/z_ao_<id>` roots the installer extracts to).
+#[allow(clippy::too_many_arguments)]
+async fn run_stream(
+    mut packs: Vec<PathBuf>,
+    xplane: SocketAddr,
+    gate_bind: SocketAddr,
+    provider: &str,
+    fallback: Option<(f64, f64)>,
+    ahead_km: f64,
+    ready_km: f64,
+    config: &AutoOrthoConfig,
+) -> Result<(), Box<dyn Error>> {
+    if packs.is_empty() {
+        let data_dir = autoortho_lib::scenery::paths::scenery_data_dir(&config.cache_dir);
+        packs = autoortho_lib::scenery::installer::list_installed_packs(&data_dir)
+            .into_iter()
+            .map(|info| data_dir.join("scenery").join(format!("z_ao_{}", info.id)))
+            .filter(|p| p.exists())
+            .collect();
+        if packs.is_empty() {
+            return Err(format!(
+                "no installed packs under {} — install one first: \
+                 autoortho scenery-install --region <id> --xplane <path>",
+                data_dir.join("scenery").display()
+            )
+            .into());
+        }
+        println!("stream: using {} installed pack(s)", packs.len());
+    }
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let svc = autoortho_lib::streamer::start_service(
+        autoortho_lib::streamer::StreamConfig {
+            packs,
+            xplane,
+            gate_bind,
+            provider: provider.to_string(),
+            fallback,
+            ahead_km,
+            ready_km,
+        },
+        shutdown_rx,
+    )
+    .await?;
+    println!("stream: running on {} — Ctrl+C to stop", svc.gate_addr);
+    tokio::signal::ctrl_c().await.ok();
+    println!("stream: shutting down");
+    shutdown_tx.send(true).ok();
+    svc.join().await;
     Ok(())
 }
 
