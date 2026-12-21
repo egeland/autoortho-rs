@@ -139,27 +139,30 @@ enum Commands {
         /// Default: every installed z_ao_* region.
         #[arg(long = "pack")]
         packs: Vec<PathBuf>,
-        /// X-Plane RREF dataref endpoint
-        #[arg(long, default_value = "127.0.0.1:49000")]
-        xplane: SocketAddr,
-        /// Gate query server bind address
-        #[arg(long, default_value = "127.0.0.1:4390")]
-        gate_bind: SocketAddr,
-        /// Tile provider name (e.g. ARC)
-        #[arg(long, default_value = "ARC")]
-        provider: String,
+        /// X-Plane RREF dataref endpoint (default: [network] xplane_host:xplane_port)
+        #[arg(long)]
+        xplane: Option<SocketAddr>,
+        /// Gate query server bind address (default: [streaming] gate_bind)
+        #[arg(long)]
+        gate_bind: Option<SocketAddr>,
+        /// Tile provider name (default: [streaming] provider)
+        #[arg(long)]
+        provider: Option<String>,
         /// Primary area latitude, used until the first position arrives
+        /// (default: [streaming] fallback_lat)
         #[arg(long)]
         lat: Option<f64>,
         /// Primary area longitude, used until the first position arrives
+        /// (default: [streaming] fallback_lon)
         #[arg(long)]
         lon: Option<f64>,
         /// Candidates this far from the path ahead (km)
-        #[arg(long, default_value_t = 3.0)]
-        ahead_km: f64,
-        /// Readiness radius (km)
-        #[arg(long, default_value_t = 1.0)]
-        ready_km: f64,
+        /// (default: [streaming] ahead_km)
+        #[arg(long)]
+        ahead_km: Option<f64>,
+        /// Readiness radius (km) (default: [streaming] ready_km)
+        #[arg(long)]
+        ready_km: Option<f64>,
     },
 }
 
@@ -213,14 +216,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         } => {
             let rt = tokio::runtime::Runtime::new()?;
             return rt.block_on(run_stream(
-                packs,
-                xplane,
-                gate_bind,
-                &provider,
-                lat.zip(lon),
-                ahead_km,
-                ready_km,
-                &config,
+                packs, xplane, gate_bind, provider, lat, lon, ahead_km, ready_km, &config,
             ));
         }
         Commands::Prepare {
@@ -499,22 +495,48 @@ async fn run_scenery_install(
 #[allow(clippy::too_many_arguments)]
 async fn run_stream(
     mut packs: Vec<PathBuf>,
-    xplane: SocketAddr,
-    gate_bind: SocketAddr,
-    provider: &str,
-    fallback: Option<(f64, f64)>,
-    ahead_km: f64,
-    ready_km: f64,
+    xplane: Option<SocketAddr>,
+    gate_bind: Option<SocketAddr>,
+    provider: Option<String>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+    ahead_km: Option<f64>,
+    ready_km: Option<f64>,
     config: &AutoOrthoConfig,
 ) -> Result<(), Box<dyn Error>> {
+    // CLI flags override the [streaming] config section; unset flags fall
+    // back to config values (themselves defaulted).
+    let stream = &config.streaming;
+    let xplane = match xplane {
+        Some(addr) => addr,
+        None => format!(
+            "{}:{}",
+            config.network.xplane_host, config.network.xplane_port
+        )
+        .parse()
+        .map_err(|e| format!("network xplane_host:xplane_port: {e}"))?,
+    };
+    let gate_bind = match gate_bind {
+        Some(addr) => addr,
+        None => stream
+            .gate_bind
+            .parse()
+            .map_err(|e| format!("streaming.gate_bind \"{}\": {e}", stream.gate_bind))?,
+    };
+    let provider = provider.unwrap_or_else(|| stream.provider.clone());
+    let fallback = match (lat, lon) {
+        (Some(la), Some(lo)) => Some((la, lo)),
+        (None, None) => stream.fallback_lat.zip(stream.fallback_lon),
+        _ => return Err(
+            "--lat and --lon must be given together (or set streaming.fallback_lat/fallback_lon)"
+                .into(),
+        ),
+    };
+
     if packs.is_empty() {
-        let data_dir = autoortho_lib::scenery::paths::scenery_data_dir(&config.cache_dir);
-        packs = autoortho_lib::scenery::installer::list_installed_packs(&data_dir)
-            .into_iter()
-            .map(|info| data_dir.join("scenery").join(format!("z_ao_{}", info.id)))
-            .filter(|p| p.exists())
-            .collect();
+        packs = autoortho_lib::streamer::installed_pack_roots(&config.cache_dir);
         if packs.is_empty() {
+            let data_dir = autoortho_lib::scenery::paths::scenery_data_dir(&config.cache_dir);
             return Err(format!(
                 "no installed packs under {} — install one first: \
                  autoortho scenery-install --region <id> --xplane <path>",
@@ -531,10 +553,11 @@ async fn run_stream(
             packs,
             xplane,
             gate_bind,
-            provider: provider.to_string(),
+            provider,
             fallback,
-            ahead_km,
-            ready_km,
+            ahead_km: ahead_km.unwrap_or(stream.ahead_km),
+            ready_km: ready_km.unwrap_or(stream.ready_km),
+            move_threshold_km: stream.move_threshold_km,
         },
         shutdown_rx,
     )

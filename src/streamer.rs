@@ -67,6 +67,19 @@ pub fn load_packs(roots: &[PathBuf]) -> std::io::Result<PackSet> {
     Ok(set)
 }
 
+/// Roots of installed region packs: for every `<id>_info.json` under
+/// `<cache_dir>/scenery/z_autoortho`, the pack dir `<data>/scenery/z_ao_<id>`
+/// (only those that exist). Shared pack discovery for `autoortho stream`
+/// without `--pack` and the GUI streaming toggle (bead-h3w).
+pub fn installed_pack_roots(cache_dir: &str) -> Vec<PathBuf> {
+    let data_dir = crate::scenery::paths::scenery_data_dir(cache_dir);
+    crate::scenery::installer::list_installed_packs(&data_dir)
+        .into_iter()
+        .map(|info| data_dir.join("scenery").join(format!("z_ao_{}", info.id)))
+        .filter(|p| p.exists())
+        .collect()
+}
+
 impl PackSet {
     /// Tiles overlapping the box.
     pub fn tiles_in_box(&self, bbox: &LatLonBox) -> Vec<(PathBuf, PackTile)> {
@@ -559,6 +572,8 @@ pub struct StreamConfig {
     pub ahead_km: f64,
     /// Readiness radius (gate opens when this zone is real).
     pub ready_km: f64,
+    /// Recompute the queue when the aircraft moves this far.
+    pub move_threshold_km: f64,
 }
 
 /// A running stream service: gate query server + materialization worker +
@@ -602,6 +617,7 @@ pub async fn start_service(
         fallback,
         ahead_km,
         ready_km,
+        move_threshold_km,
     } = config;
 
     let pack_set = load_packs(&packs).map_err(|e| format!("load packs: {e}"))?;
@@ -689,7 +705,7 @@ pub async fn start_service(
         WorkerConfig {
             ahead_km,
             ready_km,
-            move_threshold_km: 1.0, // recompute when the aircraft moves > 1 km
+            move_threshold_km, // recompute when the aircraft moves this far
         },
         shutdown,
     ));
@@ -1146,6 +1162,7 @@ mod tests {
                 fallback: None,
                 ahead_km: 3.0,
                 ready_km: 1.0,
+                move_threshold_km: 1.0,
             },
             shutdown_rx,
         )

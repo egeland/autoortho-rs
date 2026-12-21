@@ -6,6 +6,7 @@ pub mod flight;
 pub mod network;
 pub mod night;
 pub mod season;
+pub mod streaming;
 pub mod ui;
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,7 @@ pub use flight::FlightConfig;
 pub use network::NetworkConfig;
 pub use night::NightConfig;
 pub use season::SeasonConfig;
+pub use streaming::StreamingConfig;
 pub use ui::UiConfig;
 
 // Re-export for backward compat
@@ -149,6 +151,12 @@ pub struct AutoOrthoConfig {
     /// Fallback configuration
     #[serde(default)]
     pub fallback: FallbackConfig,
+
+    /// Streaming configuration (gate service, prefetch radii). Nested
+    /// `[streaming]` TOML section — `provider` would collide with
+    /// `TileConfig::provider` under flatten.
+    #[serde(default)]
+    pub streaming: StreamingConfig,
 }
 
 impl Default for AutoOrthoConfig {
@@ -166,6 +174,7 @@ impl Default for AutoOrthoConfig {
             scenery_download_dir: Default::default(),
             simheaven_compat: default_simheaven_compat(),
             fallback: Default::default(),
+            streaming: StreamingConfig::default(),
         }
     }
 }
@@ -188,6 +197,7 @@ impl AutoOrthoConfig {
         self.cache.validate()?;
         self.night.validate()?;
         self.ui.validate()?;
+        self.streaming.validate()?;
         Ok(())
     }
 
