@@ -18,7 +18,7 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
   `TileResolution` pipeline, writes real DDS atomically into `textures/`.
   Path contract locked to `tiles::dds_path::DdsPathParser`; must never
   depend on `crate::fuse` (survives phase-5 deletion). CLI: `autoortho
-  prepare`. Phase-3 streamer daemon reuses this module.
+  prepare`. Phase-3 streamer service (`autoortho stream`) reuses this module.
 - `packs_ini.rs` — Parse `packs.ini` configuration
 - `paths.rs` — `mount_dir()`, scenery path resolution
 - `simheaven.rs` — SimHeaven X-World integration

@@ -59,7 +59,7 @@ cargo build --release
 
 AutoOrtho no longer mounts a filesystem: DDS tiles are materialized as real
 files into your scenery packs (pre-flight via `autoortho prepare`, en-route
-via the streamer daemon) and the X-Plane gate plugin holds flight load until
+via `autoortho stream`) and the X-Plane gate plugin holds flight load until
 ground imagery is ready. See `docs/adr/plugin-real-files-backend.md`.
 
 ## Linux Installation

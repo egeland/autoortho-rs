@@ -8,7 +8,7 @@ A pure Rust reimplementation of AutoOrtho for X-Plane satellite scenery, providi
 ## Features
 
 - **Multiple Tile Providers**: Google Maps, Bing Maps, ArcGIS, USGS NAIP, USGS Topo, EOX, Firefly
-- **Plugin-Gated Real-Files Backend**: pre-materialized DDS + X-Plane gate plugin + streamer daemon (no filesystem mount)
+- **Plugin-Gated Real-Files Backend**: pre-materialized DDS + X-Plane gate plugin + streamer service (`autoortho stream`, no filesystem mount)
 - **Real-Time Updates**: Web UI with live flight tracking via WebSocket
 - **Intelligent Caching**: DDS tile disk cache with LRU eviction and zstd compression
 - **Dynamic Zoom**: Altitude-based zoom level adjustment
@@ -208,6 +208,7 @@ measurements in [`docs/benchmarks/`](docs/benchmarks/).
 6. **Fallback Levels**: Cache → Blur → Network → Solid for graceful degradation
 8. **Partial tile retention**: throttled tiles serve what arrived; the healer backfills (`docs/adr/partial-tile-imagery-retention.md`)
 9. **Web UI shutdown contract**: the watch sender must outlive the server (`docs/adr/webui-shutdown-sender-contract.md`)
+10. **Single-binary streamer**: the streamer is a service in the `autoortho` binary (`autoortho stream`), not a separate daemon (`docs/adr/single-binary-stream-service.md`)
 
 ## Performance
 

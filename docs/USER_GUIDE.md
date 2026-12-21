@@ -269,13 +269,28 @@ Pre-download tiles for SimBrief flight plans:
 ## Command-Line Options
 
 ```bash
-./autoortho [OPTIONS]
+./autoortho [COMMAND]
 
-Options:
-  --gui              Launch desktop UI (default)
-  --xplane <PATH>    Set X-Plane path and start
-  --port <PORT>      Set web UI port (default: 5847)
-  --help             Show help
+Commands:
+  (none)            Launch the desktop UI (default)
+  gui               Launch the desktop UI
+  run               Run the app (desktop UI; same as the default)
+  prepare           Pre-flight: materialize real DDS tiles into an installed
+                    pack so X-Plane loads real scenery with no mount running
+                    (--pack <ROOT> --lat <DEG> --lon <DEG> [--radius_km 5]
+                     [--provider ARC] [--placeholder-fill] [--cover-pack])
+  scenery-install   Download + install a scenery region (or selected packages)
+                    and link it into X-Plane for the real-files backend
+                    (--region na [--package z_na_08.zip]... --xplane <PATH>)
+  stream            Stream real DDS while X-Plane flies: answers the gate
+                    plugin's readiness queries and materializes around the
+                    aircraft position (replaces the old streamer.exe daemon)
+                    [--pack <ROOT>]... [--xplane 127.0.0.1:49000]
+                    [--gate-bind 127.0.0.1:4390] [--provider ARC]
+                    [--lat <DEG> --lon <DEG>] [--ahead-km 3] [--ready-km 1]
+                    With no --pack, every installed z_ao_* region is used.
+  test-tile         Fetch a sample tile from a provider (diagnostics)
+  reset-window      Reset the saved window position to centered
 ```
 
 ## Getting Help
