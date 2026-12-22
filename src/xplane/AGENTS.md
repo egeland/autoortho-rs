@@ -19,6 +19,11 @@ X-Plane integration: flight data tracking, SimBrief flight plan parsing, UDP com
 ## Local Contracts
 
 - `FlightDataTracker` trait is the shared interface — implemented by `FlightDataStore`
+- `note_plugin_position()` trait method (default no-op, overridden by `FlightDataStore`):
+  the streamer gate server bridges plugin SDK AOPOS positions into the shared
+  GUI/webui tracker so telemetry survives the RREF regression (bead-2gq,
+  XP12.4.5-b1). `start_service` takes it as an optional `telemetry` param;
+  GUI passes its tracker, CLI passes `None`.
 - `FlightDataStore` holds 5 averagers internally, updated on every `update()` call
 - `run_tracker()` in `udp_loop.rs` calls `tracker.update(lat, lon, alt_agl_m, ...)` with named fields
 - `FlightData` uses builder pattern: `FlightData::new().lat(45.0).lon(90.0)...`

@@ -666,9 +666,14 @@ impl StreamService {
 /// the gate query server and the materialization worker. Fails fast on a
 /// bad provider, unreadable packs or an unbindable gate address — nothing is
 /// spawned on error.
+///
+/// `telemetry`: optional shared tracker (GUI/webui FlightDataStore). When
+/// set, every AOPOS datagram from the plugin SDK feed is also written into
+/// it, so position telemetry survives the RREF regression (bead-2gq).
 pub async fn start_service(
     config: StreamConfig,
     shutdown: tokio::sync::watch::Receiver<bool>,
+    telemetry: Option<Arc<dyn FlightDataTracker>>,
 ) -> Result<StreamService, String> {
     let StreamConfig {
         packs,
@@ -777,6 +782,11 @@ pub async fn start_service(
                     pos.lat, pos.lon, pos.gs_mps, pos.track_deg
                 );
                 *status_pos2.lock().unwrap() = Some(pos);
+                // Bridge the SDK position feed into the shared GUI/webui
+                // tracker (bead-2gq): RREF is dead on XP12.4.5-b1.
+                if let Some(t) = telemetry.as_ref() {
+                    t.note_plugin_position(pos.lat, pos.lon, pos.gs_mps, pos.track_deg);
+                }
             }
         },
         shutdown.clone(),
@@ -1315,6 +1325,7 @@ mod tests {
                 simbrief_user_id: "".into(),
             },
             shutdown_rx,
+            None,
         )
         .await
         .unwrap();
@@ -1352,6 +1363,82 @@ mod tests {
             .expect("no second gate reply")
             .unwrap();
         assert_eq!(&buf[..n], b"AOR1 1 0 0\n");
+
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(tokio::time::Duration::from_secs(5), svc.join())
+            .await
+            .expect("service did not shut down");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The gate AOPOS feed must also drive a shared telemetry tracker
+    /// (bead-2gq): GUI/webui read FlightDataStore, and RREF is dead on
+    /// XP12.4.5-b1 — without the bridge they show stale/no position.
+    #[tokio::test]
+    async fn aopos_feed_bridges_to_telemetry_tracker() {
+        struct CaptureTracker {
+            got: Mutex<Option<(f64, f64, f32, f32)>>,
+        }
+        impl crate::xplane::traits::FlightDataTracker for CaptureTracker {
+            fn update_from_response(&self, _values: &[(i32, f32)]) {}
+            fn get_flight_data(&self) -> crate::xplane::dataref::FlightData {
+                Default::default()
+            }
+            fn mark_disconnected(&self) {}
+            fn clear_averages(&self) {}
+            fn note_plugin_position(&self, lat: f64, lon: f64, gs: f32, track: f32) {
+                *self.got.lock().unwrap() = Some((lat, lon, gs, track));
+            }
+        }
+
+        let dir = temp_dir("bridge");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let cap = Arc::new(CaptureTracker {
+            got: Mutex::new(None),
+        });
+        let svc = start_service(
+            StreamConfig {
+                packs: vec![dir.clone()],
+                xplane: "127.0.0.1:14902".parse().unwrap(), // nothing listening
+                gate_bind: "127.0.0.1:0".parse().unwrap(),
+                provider: "ARC".into(),
+                fallback: None,
+                ahead_km: 3.0,
+                ready_km: 1.0,
+                move_threshold_km: 1.0,
+                simbrief_user_id: "".into(),
+            },
+            shutdown_rx,
+            Some(cap.clone()),
+        )
+        .await
+        .unwrap();
+
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.connect(svc.gate_addr).await.unwrap();
+        client
+            .send(b"AOPOS 36.084567 -115.153210 62.5 92.0\n")
+            .await
+            .unwrap();
+
+        let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(2);
+        loop {
+            if cap.got.lock().unwrap().is_some() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "telemetry bridge never fired"
+            );
+            tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+        }
+        let got = *cap.got.lock().unwrap();
+        let (lat, lon, gs, track) = got.expect("bridge fired");
+        assert!((lat - 36.084567).abs() < 1e-6);
+        assert!((lon + 115.153210).abs() < 1e-6);
+        assert!((gs - 62.5).abs() < 1e-4);
+        assert!((track - 92.0).abs() < 1e-4);
 
         shutdown_tx.send(true).unwrap();
         tokio::time::timeout(tokio::time::Duration::from_secs(5), svc.join())

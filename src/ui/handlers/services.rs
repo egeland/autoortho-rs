@@ -156,11 +156,16 @@ pub fn handle_start_streamer(app: &mut AutoOrthoApp) -> Task<Message> {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     app.streamer_tx = Some(shutdown_tx);
 
+    // Bridge the plugin SDK position feed into the GUI/webui tracker
+    // (bead-2gq). None when services haven't started yet — the streamer
+    // then runs without the bridge until services start.
+    let telemetry = app.state.tracker.as_ref().map(|t| t.0.clone());
+
     let (result_tx, result_rx) = oneshot::channel();
     let rt = app.runtime.clone();
 
     rt.spawn(async move {
-        match crate::streamer::start_service(stream_cfg, shutdown_rx).await {
+        match crate::streamer::start_service(stream_cfg, shutdown_rx, telemetry).await {
             Ok(svc) => {
                 let gate_addr = svc.gate_addr;
                 let pos = svc.pos_store.clone();
@@ -289,6 +294,7 @@ mod tests {
                 simbrief_user_id: "".into(),
             },
             shutdown_rx,
+            None,
         )
         .await
         .unwrap();

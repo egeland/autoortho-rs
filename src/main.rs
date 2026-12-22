@@ -561,6 +561,7 @@ async fn run_stream(
             simbrief_user_id: config.flight.simbrief_user_id.clone(),
         },
         shutdown_rx,
+        None, // CLI stream: no shared GUI/webui tracker to bridge into
     )
     .await?;
     println!("stream: running on {} — Ctrl+C to stop", svc.gate_addr);

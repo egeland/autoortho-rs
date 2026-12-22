@@ -334,6 +334,24 @@ impl FlightDataStore {
         let mut data = self.data.write().expect("flight data lock poisoned");
         data.connected = false;
     }
+
+    /// Update position from the plugin SDK feed (AOPOS datagram, bead-2gq).
+    ///
+    /// Keeps non-position fields (altitude, time, sun) from the previous
+    /// snapshot — the SDK feed carries only lat/lon/gs/track, so zeroing them
+    /// would degrade telemetry on builds where RREF still works. Marks the
+    /// data valid when the position passes [`FlightData::is_position_valid`].
+    ///shortcut: averagers not fed, no production consumer of get_averages — feed them if one appears
+    pub fn note_plugin_position(&self, lat: f64, lon: f64, ground_speed_mps: f32, track_deg: f32) {
+        let mut data = self.data.write().expect("flight data lock poisoned");
+        data.lat = lat;
+        data.lon = lon;
+        data.ground_speed_mps = ground_speed_mps;
+        data.heading = track_deg;
+        data.connected = true;
+        data.data_valid = data.is_position_valid();
+        data.last_update = Some(Instant::now());
+    }
 }
 
 impl Default for FlightDataStore {
@@ -357,6 +375,10 @@ impl super::traits::FlightDataTracker for FlightDataStore {
 
     fn clear_averages(&self) {
         FlightDataStore::clear_averages(self)
+    }
+
+    fn note_plugin_position(&self, lat: f64, lon: f64, ground_speed_mps: f32, track_deg: f32) {
+        FlightDataStore::note_plugin_position(self, lat, lon, ground_speed_mps, track_deg)
     }
 }
 
@@ -392,6 +414,29 @@ mod tests {
 
         data.lat = 100.0; // Invalid
         assert!(!data.is_position_valid());
+    }
+
+    #[test]
+    fn test_note_plugin_position_updates_and_preserves_altitude() {
+        // The plugin SDK feed (AOPOS, bead-2gq) carries only lat/lon/gs/track.
+        // It must not zero out altitude that RREF supplied on a healthy build.
+        let store = FlightDataStore::new();
+        store.update(36.0, -115.0, 500.0, 90.0, 10.0, 0.0, 1000.0, 10.0);
+        store.note_plugin_position(36.084567, -115.153210, 62.5, 92.0);
+
+        let d = store.get_flight_data();
+        assert!((d.lat - 36.084567).abs() < 1e-9);
+        assert!((d.lon + 115.153210).abs() < 1e-9);
+        assert!((d.ground_speed_mps - 62.5).abs() < 1e-6);
+        assert!((d.heading - 92.0).abs() < 1e-6);
+        assert!((d.alt_agl_m - 500.0).abs() < 1e-6); // preserved, not zeroed
+        assert!(d.connected);
+        assert!(d.data_valid);
+        assert!(d.last_update.is_some());
+
+        // Out-of-range position must not count as valid data.
+        store.note_plugin_position(91.0, 0.0, 0.0, 0.0);
+        assert!(!store.get_flight_data().data_valid);
     }
 
     #[test]

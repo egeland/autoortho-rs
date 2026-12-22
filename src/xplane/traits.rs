@@ -24,6 +24,11 @@ pub trait FlightDataTracker: Send + Sync {
     /// Mark the tracker as disconnected (e.g. lost telemetry).
     fn mark_disconnected(&self);
 
+    /// Record a position from the plugin SDK feed (AOPOS datagram). Used
+    /// when RREF is unavailable (XP12.4.5-b1 regression, bead-2gq). Default
+    /// no-op; `FlightDataStore` overrides.
+    fn note_plugin_position(&self, _lat: f64, _lon: f64, _ground_speed_mps: f32, _track_deg: f32) {}
+
     /// Clear averaged data (e.g. on reconnect).
     fn clear_averages(&self);
 }
