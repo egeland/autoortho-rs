@@ -11,7 +11,7 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
 - `assembler.rs` — Assemble DDS from fetched image chunks
 - `tile.rs` — Tile types, tile-level operations
 - `zoom.rs` — `ZoomRule` type, zoom-level calculations
-- `provider.rs` — `ProviderFactory`, tile provider abstraction
+- `provider.rs` — `ProviderFactory`, tile provider abstraction, `FailoverProvider` (source-level failover)
 - `fetcher.rs` — `TileFetcher`, HTTP tile fetching with retry
 - `prefetch.rs` — `SpatialPrefetcher`, route-based prefetch logic
 - `route_prefetch.rs` — `RoutePrefetchEngine`, SimBrief integration loop
@@ -51,6 +51,14 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
   chunk is re-fetchable, so healing does not depend on LRU eviction
 - Disk cache keys come in two formats: `row_col_MAP_zoom` (TileResolution) and
   `col_row_MAP_zzoom` (fallback up-serving); `healer::parse_tile_key` accepts both
+- `FailoverProvider` wraps the configured primary with an evidence-backed backup
+  chain (`failover_chain_ids`): non-Bing/Esri → BI→ARC, BI → ARC→YNDX,
+  ARC → BI→YNDX; never includes GO2 (ToS bans bulk tile download). Error budget
+  (default 10 consecutive failures or 3× 429) demotes the primary for 10 min;
+  it is probed every 60 s and restored on first success. `NotFound` (coverage
+  gap) routes to the chain for that tile without demoting. Production wiring is
+  `ProviderFactory::create_failover` (GUI fetcher, `production_source`, route
+  prefetch, CLI/dev tile tests). Evidence: `docs/provider-failover-research.md`
 
 ## Work Guidance
 
@@ -58,6 +66,7 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
 - `prefetch.rs` depends on `xplane::FlightDataStore` (via `FlightDataTracker` trait) for position
 - `route_prefetch.rs` encapsulates SimBrief flight plan prefetch logic
 - Rate limiter is per-provider, not global
+- Provider failover chain + coverage/ToS evidence: `docs/provider-failover-research.md`
 
 ## Verification
 
@@ -68,6 +77,9 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
   incomplete/placeholder/missing→skip), end-to-end heal→rematerialize
   (`FlakyProvider` Err→Ok), `spawn_healer` watch-shutdown termination
 - `chunk.rs` tests: state machine incl. Error→Fetching re-fetch
+- `provider.rs` failover tests: chain ids (skip primary, never GO2), demote on
+  consecutive failures and on 429, NotFound routed to chain without demoting,
+  probe→restore, chain-exhausted error, healthy primary untouched chain
 
 ## Child DOX Index
 

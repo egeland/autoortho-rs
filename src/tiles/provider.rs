@@ -351,6 +351,24 @@ impl ProviderFactory {
             "GO2", "BI", "ARC", "NAIP", "USGS", "EOX", "FIREFLY", "YNDX", "APPLE",
         ]
     }
+
+    /// Create a provider wrapped in source-level failover (bead-p8y): the named
+    /// primary plus an evidence-backed backup chain. When the primary exhausts
+    /// its error budget it is demoted and requests route to the chain; the
+    /// primary is probed periodically and restored on first success. See
+    /// docs/provider-failover-research.md for the coverage/ToS evidence.
+    pub fn create_failover(name: &str) -> Option<Arc<dyn TileProvider>> {
+        let primary = Self::create(name)?;
+        let chain: Vec<Arc<dyn TileProvider>> = failover_chain_ids(name)
+            .into_iter()
+            .filter_map(|id| Self::create(id))
+            .collect();
+        Some(Arc::new(FailoverProvider::new(
+            primary,
+            chain,
+            FailoverBudget::default(),
+        )))
+    }
 }
 
 impl TileProvider for ArcGisProvider {
@@ -681,6 +699,228 @@ impl TileProvider for AppleMapsProvider {
 
     fn name(&self) -> &str {
         "Apple Maps"
+    }
+}
+
+// --- Source-level failover (bead-p8y) ---
+
+/// Error budget governing when a primary source is demoted and how often the
+/// demoted primary is probed for recovery. Defaults per bead-p8y design:
+/// 10 consecutive failures or 3 rate-limit hits -> 10 min demote, 60 s probe.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FailoverBudget {
+    /// Consecutive non-coverage failures before demoting the source.
+    pub max_consecutive_failures: u32,
+    /// Rate-limited (429) responses before demoting the source.
+    pub max_rate_limit_hits: u32,
+    /// How long a demoted source stays out of rotation.
+    pub demote_duration: std::time::Duration,
+    /// How often a demoted source is probed for recovery.
+    pub probe_interval: std::time::Duration,
+}
+
+impl Default for FailoverBudget {
+    fn default() -> Self {
+        Self {
+            max_consecutive_failures: 10,
+            max_rate_limit_hits: 3,
+            demote_duration: std::time::Duration::from_secs(600),
+            probe_interval: std::time::Duration::from_secs(60),
+        }
+    }
+}
+
+/// Backup chain for a primary provider id. Skips the primary itself and never
+/// includes GO2 (Google ToS forbids bulk tile download). Esri (ARC) is the
+/// evidence-backed global safety net; Bing (BI) leads when the primary is not
+/// Bing/Esri (OrthoStudio precedent); Yandex fills regionally as a last resort.
+pub fn failover_chain_ids(primary_id: &str) -> Vec<&'static str> {
+    match primary_id.to_uppercase().as_str() {
+        "BI" | "BING" => vec!["ARC", "YNDX"],
+        "ARC" | "ARCGIS" => vec!["BI", "YNDX"],
+        _ => vec!["BI", "ARC"],
+    }
+}
+
+/// Per-source health: failure counters, demote window, last probe time.
+#[derive(Debug)]
+struct SourceHealth {
+    consecutive_failures: u32,
+    rate_limit_hits: u32,
+    demoted_until: Option<std::time::Instant>,
+    last_probe: std::time::Instant,
+}
+
+impl SourceHealth {
+    fn new() -> Self {
+        Self {
+            consecutive_failures: 0,
+            rate_limit_hits: 0,
+            demoted_until: None,
+            last_probe: std::time::Instant::now(),
+        }
+    }
+
+    /// Clear the demote (and counters) once the demote window has elapsed, so
+    /// the primary gets a fresh trial.
+    fn expire_if_window_passed(&mut self, now: std::time::Instant) {
+        if self.demoted_until.is_some_and(|t| now >= t) {
+            self.demoted_until = None;
+            self.consecutive_failures = 0;
+            self.rate_limit_hits = 0;
+        }
+    }
+
+    fn is_demoted(&self, now: std::time::Instant) -> bool {
+        self.demoted_until.is_some_and(|t| now < t)
+    }
+
+    /// Record a failed fetch. Returns true if this failure demoted the source.
+    /// `NotFound` is a coverage gap, not a source failure — it never counts.
+    fn record_failure(
+        &mut self,
+        err: &TileProviderError,
+        budget: &FailoverBudget,
+        now: std::time::Instant,
+    ) -> bool {
+        match err {
+            TileProviderError::NotFound => false,
+            TileProviderError::RateLimited => {
+                self.rate_limit_hits += 1;
+                if self.rate_limit_hits >= budget.max_rate_limit_hits {
+                    self.demoted_until = Some(now + budget.demote_duration);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                self.consecutive_failures += 1;
+                if self.consecutive_failures >= budget.max_consecutive_failures {
+                    self.demoted_until = Some(now + budget.demote_duration);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn record_success(&mut self) {
+        self.consecutive_failures = 0;
+        self.rate_limit_hits = 0;
+        self.demoted_until = None;
+    }
+}
+
+/// Wraps a primary [`TileProvider`] with an ordered backup chain. When the
+/// primary exhausts its error budget it is demoted and requests route to the
+/// chain; the primary is probed periodically and restored on first success.
+/// `NotFound` (coverage gap) routes to the chain for that tile without
+/// demoting the primary. Transparent on the happy path (primary serves).
+pub struct FailoverProvider {
+    primary: Arc<dyn TileProvider>,
+    chain: Vec<Arc<dyn TileProvider>>,
+    budget: FailoverBudget,
+    health: std::sync::Mutex<SourceHealth>,
+    name: String,
+}
+
+impl FailoverProvider {
+    pub fn new(
+        primary: Arc<dyn TileProvider>,
+        chain: Vec<Arc<dyn TileProvider>>,
+        budget: FailoverBudget,
+    ) -> Self {
+        let name = format!("{}+failover", primary.name());
+        Self {
+            primary,
+            chain,
+            budget,
+            health: std::sync::Mutex::new(SourceHealth::new()),
+            name,
+        }
+    }
+
+    /// Try the backup chain in order; first success wins.
+    async fn fetch_chain(
+        &self,
+        row: u32,
+        col: u32,
+        zoom: u32,
+    ) -> Result<Vec<u8>, TileProviderError> {
+        let mut last = TileProviderError::NetworkError("failover chain exhausted".into());
+        for provider in &self.chain {
+            match provider.fetch(row, col, zoom).await {
+                Ok(data) => return Ok(data),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+}
+
+impl TileProvider for FailoverProvider {
+    fn fetch(
+        &self,
+        row: u32,
+        col: u32,
+        zoom: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TileProviderError>> + Send + '_>> {
+        Box::pin(async move {
+            // Routing decision under the lock (never held across an await).
+            enum Route {
+                Primary,
+                ProbePrimary,
+                Chain,
+            }
+            let route = {
+                let mut health = self.health.lock().unwrap();
+                let now = std::time::Instant::now();
+                health.expire_if_window_passed(now);
+                if !health.is_demoted(now) {
+                    Route::Primary
+                } else if now.duration_since(health.last_probe) >= self.budget.probe_interval {
+                    health.last_probe = now;
+                    Route::ProbePrimary
+                } else {
+                    Route::Chain
+                }
+            };
+
+            match route {
+                Route::Chain => self.fetch_chain(row, col, zoom).await,
+                Route::Primary | Route::ProbePrimary => {
+                    let probing = matches!(route, Route::ProbePrimary);
+                    match self.primary.fetch(row, col, zoom).await {
+                        Ok(data) => {
+                            self.health.lock().unwrap().record_success();
+                            Ok(data)
+                        }
+                        Err(e) => {
+                            if probing {
+                                // Probe failed: stay demoted, leave counters alone.
+                                return self.fetch_chain(row, col, zoom).await;
+                            }
+                            let now = std::time::Instant::now();
+                            let demoted = {
+                                let mut health = self.health.lock().unwrap();
+                                health.record_failure(&e, &self.budget, now)
+                            };
+                            if demoted || matches!(e, TileProviderError::NotFound) {
+                                // Demoted, or a coverage gap: serve this tile from the chain.
+                                return self.fetch_chain(row, col, zoom).await;
+                            }
+                            Err(e)
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    fn name(&self) -> &str {
+        &self.name
     }
 }
 
@@ -1043,5 +1283,175 @@ mod tests {
             );
             assert!(!info.id.is_empty(), "provider has empty id");
         }
+    }
+}
+
+// --- Source-level failover tests (bead-p8y) ---
+
+#[cfg(test)]
+mod failover_tests {
+    use super::*;
+    use crate::test_utils::{MINIMAL_JPEG, Scripted, ScriptedProvider};
+    use std::time::Duration;
+
+    fn tiny_budget() -> FailoverBudget {
+        FailoverBudget {
+            max_consecutive_failures: 2,
+            max_rate_limit_hits: 2,
+            demote_duration: Duration::from_secs(10),
+            probe_interval: Duration::from_millis(1),
+        }
+    }
+
+    #[test]
+    fn test_failover_chain_ids() {
+        assert_eq!(failover_chain_ids("GO2"), vec!["BI", "ARC"]);
+        assert_eq!(failover_chain_ids("EOX"), vec!["BI", "ARC"]);
+        assert_eq!(failover_chain_ids("NAIP"), vec!["BI", "ARC"]);
+        assert_eq!(failover_chain_ids("BI"), vec!["ARC", "YNDX"]);
+        assert_eq!(failover_chain_ids("bing"), vec!["ARC", "YNDX"]);
+        assert_eq!(failover_chain_ids("ARC"), vec!["BI", "YNDX"]);
+        // Never the primary itself, never GO2 (ToS: no bulk tile download).
+        for id in PROVIDER_IDS {
+            let chain = failover_chain_ids(id);
+            assert!(
+                !chain.contains(&"GO2"),
+                "GO2 must never be a failover target"
+            );
+            assert!(
+                !chain.iter().any(|c| c.eq_ignore_ascii_case(id)),
+                "chain must skip the primary"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_failover_healthy_primary_serves() {
+        let primary = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
+        let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
+        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        let data = fp.fetch(1, 2, 10).await.unwrap();
+        assert_eq!(data, MINIMAL_JPEG.to_vec());
+        assert_eq!(primary.calls(), 1);
+        assert_eq!(backup.calls(), 0, "chain untouched while primary healthy");
+    }
+
+    #[tokio::test]
+    async fn test_failover_demotes_after_consecutive_failures() {
+        let primary = Arc::new(ScriptedProvider::new(vec![Scripted::Fail]));
+        let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
+        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        // Under budget: error surfaces (per-tile fallback handles it).
+        assert!(fp.fetch(1, 2, 10).await.is_err());
+        // Budget exceeded: demote + route to backup.
+        let data = fp.fetch(1, 2, 10).await.unwrap();
+        assert_eq!(data, MINIMAL_JPEG.to_vec());
+        assert_eq!(backup.calls(), 1);
+        // Demoted: backup keeps serving, primary not retried in window.
+        let _ = fp.fetch(1, 2, 10).await.unwrap();
+        assert_eq!(backup.calls(), 2);
+        assert_eq!(
+            primary.calls(),
+            2,
+            "demoted primary not retried within window"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_failover_demotes_after_rate_limits() {
+        let primary = Arc::new(ScriptedProvider::new(vec![Scripted::RateLimited]));
+        let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
+        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        assert!(fp.fetch(1, 2, 10).await.is_err()); // 429 #1
+        let data = fp.fetch(1, 2, 10).await.unwrap(); // 429 #2 -> demote -> backup
+        assert_eq!(data, MINIMAL_JPEG.to_vec());
+        assert_eq!(backup.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_failover_not_found_routes_to_chain_without_demoting() {
+        // NotFound = coverage gap, not a source failure: serve from chain, keep primary healthy.
+        let primary = Arc::new(ScriptedProvider::new(vec![
+            Scripted::NotFound,
+            Scripted::Ok,
+        ]));
+        let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
+        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        let data = fp.fetch(1, 2, 10).await.unwrap();
+        assert_eq!(data, MINIMAL_JPEG.to_vec());
+        assert_eq!(backup.calls(), 1);
+        // Primary still healthy: next fetch served by primary, backup idle.
+        let data = fp.fetch(1, 2, 10).await.unwrap();
+        assert_eq!(data, MINIMAL_JPEG.to_vec());
+        assert_eq!(primary.calls(), 2);
+        assert_eq!(backup.calls(), 1, "NotFound must not demote the primary");
+    }
+
+    #[tokio::test]
+    async fn test_failover_probe_restores_primary() {
+        // primary: Fail, Fail (demote), Fail (probe#1), Ok (probe#2 -> restore)
+        let primary = Arc::new(ScriptedProvider::new(vec![
+            Scripted::Fail,
+            Scripted::Fail,
+            Scripted::Fail,
+            Scripted::Ok,
+        ]));
+        let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
+        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        assert!(fp.fetch(1, 2, 10).await.is_err()); // fail #1, under budget
+        let d = fp.fetch(1, 2, 10).await.unwrap(); // fail #2 -> demote -> backup
+        assert_eq!(d, MINIMAL_JPEG.to_vec());
+        assert_eq!(backup.calls(), 1);
+        // Demoted; probe interval elapsed -> probe primary (still failing) -> stay demoted.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let d = fp.fetch(1, 2, 10).await.unwrap();
+        assert_eq!(d, MINIMAL_JPEG.to_vec());
+        assert_eq!(backup.calls(), 2);
+        assert_eq!(primary.calls(), 3, "probe must retry the demoted primary");
+        // Probe primary now succeeds -> restore.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let d = fp.fetch(1, 2, 10).await.unwrap();
+        assert_eq!(d, MINIMAL_JPEG.to_vec());
+        assert_eq!(primary.calls(), 4);
+        // Restored: primary serves again, backup idle.
+        let d = fp.fetch(1, 2, 10).await.unwrap();
+        assert_eq!(d, MINIMAL_JPEG.to_vec());
+        assert_eq!(primary.calls(), 5);
+        assert_eq!(backup.calls(), 2, "backup idle after restore");
+    }
+
+    #[tokio::test]
+    async fn test_failover_all_fail_returns_err() {
+        let primary = Arc::new(ScriptedProvider::new(vec![Scripted::Fail]));
+        let backup = Arc::new(ScriptedProvider::new(vec![Scripted::RateLimited]));
+        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        assert!(fp.fetch(1, 2, 10).await.is_err()); // primary fail #1
+        // fail #2 -> demote -> chain also fails -> error propagates.
+        assert!(fp.fetch(1, 2, 10).await.is_err());
+        assert_eq!(backup.calls(), 1);
+    }
+
+    #[test]
+    fn test_failover_name() {
+        let primary = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
+        let fp = FailoverProvider::new(primary, vec![], tiny_budget());
+        assert!(fp.name().contains("Scripted"));
+        assert!(fp.name().contains("failover"));
+    }
+
+    #[test]
+    fn test_create_failover() {
+        let p = ProviderFactory::create_failover("GO2").unwrap();
+        assert!(p.name().contains("failover"));
+        assert!(ProviderFactory::create_failover("NONEXISTENT").is_none());
+    }
+
+    #[test]
+    fn test_failover_budget_default() {
+        let b = FailoverBudget::default();
+        assert_eq!(b.max_consecutive_failures, 10);
+        assert_eq!(b.max_rate_limit_hits, 3);
+        assert_eq!(b.demote_duration, Duration::from_secs(600));
+        assert_eq!(b.probe_interval, Duration::from_secs(60));
     }
 }

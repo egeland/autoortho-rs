@@ -179,7 +179,7 @@ impl TileSource for TileResolution {
 /// (e.g. "ARC"). Used by the CLI prepare command and the phase-3 streamer
 /// daemon; wiring matches the serving path the mount used to construct.
 pub fn production_source(provider: &str) -> Result<TileResolution, String> {
-    let prov = ProviderFactory::create(provider)
+    let prov = ProviderFactory::create_failover(provider)
         .ok_or_else(|| format!("unknown tile provider: {provider}"))?;
     let fetcher = std::sync::Arc::new(TileFetcher::with_rate_limit(
         prov,

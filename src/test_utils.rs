@@ -150,6 +150,69 @@ impl TileProvider for FlakyProvider {
     }
 }
 
+/// What a [`ScriptedProvider`] returns for one fetch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scripted {
+    Ok,
+    Fail,
+    RateLimited,
+    NotFound,
+}
+
+/// Tile provider that replays a scripted sequence of results; the last entry
+/// repeats once the sequence is exhausted. Counts calls so tests can assert
+/// which provider served. Models throttle/failure/coverage-gap recovery
+/// without network — the seam for source-level failover tests (bead-p8y).
+pub struct ScriptedProvider {
+    steps: std::sync::Mutex<Vec<Scripted>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl ScriptedProvider {
+    pub fn new(steps: Vec<Scripted>) -> Self {
+        Self {
+            steps: std::sync::Mutex::new(steps),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Number of fetches this provider has served.
+    pub fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl TileProvider for ScriptedProvider {
+    fn fetch(
+        &self,
+        _row: u32,
+        _col: u32,
+        _zoom: u32,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, TileProviderError>> + Send + '_>> {
+        Box::pin(async move {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let step = {
+                let steps = self.steps.lock().unwrap();
+                if steps.is_empty() {
+                    Scripted::Ok
+                } else {
+                    *steps.get(n).unwrap_or_else(|| steps.last().unwrap())
+                }
+            };
+            match step {
+                Scripted::Ok => Ok(MINIMAL_JPEG.to_vec()),
+                Scripted::Fail => Err(TileProviderError::NetworkError("scripted failure".into())),
+                Scripted::RateLimited => Err(TileProviderError::RateLimited),
+                Scripted::NotFound => Err(TileProviderError::NotFound),
+            }
+        })
+    }
+
+    fn name(&self) -> &str {
+        "Scripted"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

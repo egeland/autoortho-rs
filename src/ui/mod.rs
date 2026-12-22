@@ -1130,7 +1130,7 @@ pub(crate) async fn prefetch_route_impl(
     }
 
     // Create TileFetcher
-    let provider = ProviderFactory::create(&config.tile.provider)
+    let provider = ProviderFactory::create_failover(&config.tile.provider)
         .ok_or_else(|| format!("Unknown provider: {}", config.tile.provider))?;
     let fetcher = TileFetcher::with_rate_limit(
         provider,

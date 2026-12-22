@@ -61,7 +61,7 @@ pub fn handle_fetch_test_tile(app: &mut AutoOrthoApp) -> Task<Message> {
         use crate::tiles::fetcher::TileFetcher;
         use crate::tiles::provider::ProviderFactory;
 
-        let provider = match ProviderFactory::create(&provider_name) {
+        let provider = match ProviderFactory::create_failover(&provider_name) {
             Some(p) => p,
             None => {
                 let _ = tx.send(Err(format!("Unknown provider: {}", provider_name)));

@@ -265,7 +265,7 @@ async fn test_tile_generation(provider_name: &str) -> Result<(), Box<dyn Error>>
     println!("=== AutoOrtho Tile Generation Test ===");
     println!();
 
-    let provider = ProviderFactory::create(provider_name).expect("Unknown tile provider");
+    let provider = ProviderFactory::create_failover(provider_name).expect("Unknown tile provider");
     println!("Provider: {} ({})", provider.name(), provider_name);
 
     let rate_limit = RateLimitConfig::default();

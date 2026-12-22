@@ -84,9 +84,10 @@ impl TileFetcher {
     }
 
     /// Create a new TileFetcher with a specific cache size and default provider ID.
-    /// This constructor is mainly for testing - it creates a default provider internally.
+    /// Wraps the configured provider in source-level failover (bead-p8y); used by
+    /// the GUI serving path via [`crate::app_context::AppContext::new_fetcher`].
     pub fn with_cache_size(cache_entries: usize, default_provider_id: &str) -> Self {
-        let provider = ProviderFactory::create(default_provider_id)
+        let provider = ProviderFactory::create_failover(default_provider_id)
             .expect("ProviderFactory::create returned None - provider not found");
         Self {
             chunks: Arc::new(RwLock::new(LruCache::new(
