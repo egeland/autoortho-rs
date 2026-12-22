@@ -59,6 +59,12 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
   gap) routes to the chain for that tile without demoting. Production wiring is
   `ProviderFactory::create_failover` (GUI fetcher, `production_source`, route
   prefetch, CLI/dev tile tests). Evidence: `docs/provider-failover-research.md`
+- The streamer path-ahead (`route_aware_path`, src/streamer.rs) follows the filed
+  SimBrief route when `StreamConfig.simbrief_user_id` is set and the aircraft is
+  within ~10 km of it (bends with turns via `FlightPlan::get_prefetch_points`),
+  else straight `path_ahead`. Bounded at the ~90 s horizon so WorkQueue bbox
+  enumeration stays small; the plan is fetched once at `start_service`
+  (best-effort — failure logs and falls back to straight track). bead-j95
 
 ## Work Guidance
 
@@ -80,6 +86,8 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
 - `provider.rs` failover tests: chain ids (skip primary, never GO2), demote on
   consecutive failures and on 429, NotFound routed to chain without demoting,
   probe→restore, chain-exhausted error, healthy primary untouched chain
+- `route_aware_path` tests (streamer.rs): no-plan == straight, off-route falls
+  back, on-route bends with the turn, bounded to the ~90 s horizon
 
 ## Child DOX Index
 

@@ -558,6 +558,7 @@ async fn run_stream(
             ahead_km: ahead_km.unwrap_or(stream.ahead_km),
             ready_km: ready_km.unwrap_or(stream.ready_km),
             move_threshold_km: stream.move_threshold_km,
+            simbrief_user_id: config.flight.simbrief_user_id.clone(),
         },
         shutdown_rx,
     )

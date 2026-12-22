@@ -26,6 +26,7 @@ use crate::scenery::materialize::{
 };
 use crate::tiles::tile_resolution::TileResolution;
 use crate::xplane::dataref::DatarefTracker;
+use crate::xplane::simbrief::{FlightPlan, fetch_flight_plan};
 use crate::xplane::traits::FlightDataTracker;
 
 /// Gate query packet, byte-identical to tools/xplane-plugin gate.rs QUERY_PACKET.
@@ -374,6 +375,42 @@ pub fn path_ahead(lat: f64, lon: f64, track_deg: f32, look_ahead_km: f64) -> Vec
         .collect()
 }
 
+/// Attach radius for following the filed route (bead-j95): use the route
+/// polyline once the aircraft is within this distance of it.
+const ROUTE_ATTACH_KM: f64 = 10.0;
+/// Sample spacing along the route polyline (~5 km), matching path_ahead.
+const ROUTE_SAMPLE_SPACING_NM: f64 = 2.7;
+/// Look-ahead horizon in seconds — the same ~90 s the straight path uses
+/// (`gs * 90`), so route-following and straight-line stay comparable.
+const ROUTE_LOOKAHEAD_SEC: f32 = 90.0;
+
+/// The path the aircraft will fly: the filed SimBrief route ahead (bending
+/// with turns) when the aircraft is within `ROUTE_ATTACH_KM` of it, else the
+/// straight-line `path_ahead`. Bounded at the ~90 s horizon so WorkQueue's
+/// bbox enumeration stays small; recomputed as the aircraft moves, so the
+/// fill advances along the whole route incrementally (bead-j95).
+pub fn route_aware_path(
+    plan: Option<&FlightPlan>,
+    lat: f64,
+    lon: f64,
+    track_deg: f32,
+    look_ahead_km: f64,
+) -> Vec<(f64, f64)> {
+    if let Some(plan) = plan
+        && plan.is_on_route(lat, lon, ROUTE_ATTACH_KM / 1.852)
+    {
+        let path: Vec<(f64, f64)> = plan
+            .get_prefetch_points(lat, lon, ROUTE_SAMPLE_SPACING_NM, ROUTE_LOOKAHEAD_SEC)
+            .iter()
+            .map(|p| (p.lat, p.lon))
+            .collect();
+        if path.len() >= 2 {
+            return path;
+        }
+    }
+    path_ahead(lat, lon, track_deg, look_ahead_km)
+}
+
 /// Distance in km from (lat, lon) to a path sample list (min over samples).
 fn dist_to_path_km(lat: f64, lon: f64, path: &[(f64, f64)]) -> f64 {
     path.iter()
@@ -448,6 +485,7 @@ pub async fn run_worker<S>(
     packs: PackSet,
     store: PositionStore,
     fallback: Option<(f64, f64)>,
+    plan: Option<Arc<FlightPlan>>,
     config: WorkerConfig,
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) where
@@ -498,7 +536,8 @@ pub async fn run_worker<S>(
                         center.0, center.1, ahead_km
                     );
                     let look = (gs * 90.0).clamp(2.0, AHEAD_LOOK_KM);
-                    let path = path_ahead(center.0, center.1, track as f32, look);
+                    let path =
+                        route_aware_path(plan.as_deref(), center.0, center.1, track as f32, look);
                     current = Some(WorkQueue::new(&packs, center, &path, ready_km));
                     processed_since_recompute.clear();
                 }
@@ -593,6 +632,9 @@ pub struct StreamConfig {
     pub ready_km: f64,
     /// Recompute the queue when the aircraft moves this far.
     pub move_threshold_km: f64,
+    /// SimBrief user id; when non-empty the streamer fetches the filed route
+    /// at startup and follows it (bead-j95). Empty = straight-track prefetch.
+    pub simbrief_user_id: String,
 }
 
 /// A running stream service: gate query server + materialization worker +
@@ -637,6 +679,7 @@ pub async fn start_service(
         ahead_km,
         ready_km,
         move_threshold_km,
+        simbrief_user_id,
     } = config;
 
     let pack_set = load_packs(&packs).map_err(|e| format!("load packs: {e}"))?;
@@ -647,6 +690,29 @@ pub async fn start_service(
 
     // Fail fast on a bad provider before anything is spawned.
     let source: Arc<TileResolution> = Arc::new(production_source(&provider)?);
+
+    // SimBrief route (bead-j95): fetch the filed plan at startup so the
+    // path-ahead follows the route instead of straight track. Best-effort —
+    // a fetch failure logs and falls back to straight-track prefetch.
+    let plan: Option<Arc<FlightPlan>> = if simbrief_user_id.trim().is_empty() {
+        None
+    } else {
+        match fetch_flight_plan(&simbrief_user_id).await {
+            Ok(p) => {
+                info!(
+                    "streamer: SimBrief route loaded ({} -> {}, {} fixes)",
+                    p.origin,
+                    p.destination,
+                    p.fixes.len()
+                );
+                Some(Arc::new(p))
+            }
+            Err(e) => {
+                warn!("streamer: SimBrief fetch failed ({e}); straight-track prefetch");
+                None
+            }
+        }
+    };
 
     // Shared telemetry: the tracker feeds it, the gate status reads it.
     let tracker: Arc<dyn FlightDataTracker> = Arc::new(DatarefTracker::new());
@@ -675,6 +741,7 @@ pub async fn start_service(
     let status_pos = pos_store.clone();
     let status_pos2 = pos_store.clone();
     let status_tracker = tracker.clone();
+    let status_plan = plan.clone();
     let server = tokio::spawn(serve_queries(
         socket,
         move || {
@@ -691,7 +758,8 @@ pub async fn start_service(
                         .map(|p| (f64::from(p.track_deg), f64::from(p.gs_mps)))
                         .unwrap_or((0.0, 0.0));
                     let look = (gs * 90.0).clamp(2.0, AHEAD_LOOK_KM);
-                    let path = path_ahead(c.0, c.1, track as f32, look);
+                    let path =
+                        route_aware_path(status_plan.as_deref(), c.0, c.1, track as f32, look);
                     let q = WorkQueue::new(&status_packs, c, &path, ready_km);
                     q.status(tile_is_materialized)
                 }
@@ -734,6 +802,7 @@ pub async fn start_service(
         pack_set,
         pos_store.clone(),
         fallback,
+        plan,
         WorkerConfig {
             ahead_km,
             ready_km,
@@ -1119,6 +1188,7 @@ mod tests {
             packs,
             store,
             None, // no primary-area fallback needed
+            None, // no SimBrief route (bead-j95)
             WorkerConfig {
                 ahead_km: 50.0,
                 ready_km: 8.0,          // ~ tile 3_1 and maybe 3_2
@@ -1242,6 +1312,7 @@ mod tests {
                 ahead_km: 3.0,
                 ready_km: 1.0,
                 move_threshold_km: 1.0,
+                simbrief_user_id: "".into(),
             },
             shutdown_rx,
         )
@@ -1287,5 +1358,105 @@ mod tests {
             .await
             .expect("service did not shut down");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- bead-j95: route-aware path ahead ---
+
+    use crate::xplane::simbrief::{FlightFix, FlightPlan};
+
+    fn fix(ident: &str, lat: f64, lon: f64, t_sec: f32) -> FlightFix {
+        FlightFix {
+            ident: ident.into(),
+            name: ident.into(),
+            fix_type: "wpt".into(),
+            lat,
+            lon,
+            altitude_ft: 35000.0,
+            ground_height_ft: 0.0,
+            time_total_sec: t_sec,
+            time_leg_sec: 0.0,
+            ground_speed_kt: 300.0,
+        }
+    }
+
+    fn plan_with(fixes: Vec<FlightFix>) -> FlightPlan {
+        FlightPlan {
+            origin: fixes.first().map(|f| f.ident.clone()).unwrap_or_default(),
+            destination: fixes.last().map(|f| f.ident.clone()).unwrap_or_default(),
+            origin_elevation_ft: 0.0,
+            destination_elevation_ft: 0.0,
+            cruise_altitude_ft: 35000.0,
+            fixes,
+        }
+    }
+
+    /// L-shaped route: east along lat 0 (A->B), then north (B->C). Corner at B.
+    fn l_route() -> FlightPlan {
+        plan_with(vec![
+            fix("A", 0.0, 0.0, 0.0),
+            fix("B", 0.0, 0.5, 100.0),
+            fix("C", 0.5, 0.5, 200.0),
+        ])
+    }
+
+    #[test]
+    fn test_route_aware_path_no_plan_matches_straight() {
+        let straight = path_ahead(10.0, 20.0, 90.0, 20.0);
+        let path = route_aware_path(None, 10.0, 20.0, 90.0, 20.0);
+        assert_eq!(path, straight);
+    }
+
+    #[test]
+    fn test_route_aware_path_off_route_falls_back_to_straight() {
+        // Aircraft ~22 km north of the route -> beyond the ~10 km attach zone.
+        let plan = l_route();
+        let straight = path_ahead(0.2, 0.3, 90.0, 20.0);
+        let path = route_aware_path(Some(&plan), 0.2, 0.3, 90.0, 20.0);
+        assert_eq!(path, straight, "off-route must fall back to straight track");
+    }
+
+    #[test]
+    fn test_route_aware_path_on_route_bends_with_turn() {
+        let plan = l_route();
+        // Aircraft mid first leg (east), heading east. Route turns north at B.
+        let route_path = route_aware_path(Some(&plan), 0.0, 0.3, 90.0, 20.0);
+        let straight = path_ahead(0.0, 0.3, 90.0, 20.0);
+        assert!(route_path.len() >= 2, "route path must have samples");
+        // Straight track (east, track 90) stays at lat ~0; route bends north.
+        let straight_max_lat = straight.iter().map(|p| p.0).fold(f64::MIN, f64::max);
+        let route_max_lat = route_path.iter().map(|p| p.0).fold(f64::MIN, f64::max);
+        assert!(
+            route_max_lat > 0.01,
+            "route path must follow the turn north (max lat {route_max_lat})"
+        );
+        assert!(
+            straight_max_lat < 0.001,
+            "straight track stays east (max lat {straight_max_lat})"
+        );
+        assert_ne!(route_path, straight, "route path must differ from straight");
+    }
+
+    #[test]
+    fn test_route_aware_path_is_bounded_to_horizon() {
+        // Long route: 10 fixes spanning ~500 km. Path must stay near the ~90 s
+        // horizon, not enumerate the whole route (WorkQueue bbox explosion).
+        let fixes: Vec<FlightFix> = (0..10)
+            .map(|i| fix(&format!("W{i}"), 0.0, i as f64 * 0.5, i as f32 * 100.0))
+            .collect();
+        let plan = plan_with(fixes);
+        let path = route_aware_path(Some(&plan), 0.0, 0.1, 90.0, 20.0);
+        assert!(!path.is_empty());
+        let max_km = path
+            .iter()
+            .map(|(la, lo)| {
+                let dlat = la * KM_PER_DEG_LAT;
+                let dlon = (lo - 0.1) * KM_PER_DEG_LAT;
+                (dlat * dlat + dlon * dlon).sqrt()
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_km < 80.0,
+            "path must stay bounded (~90 s horizon), got {max_km} km"
+        );
     }
 }

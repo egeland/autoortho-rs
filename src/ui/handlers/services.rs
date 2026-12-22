@@ -150,6 +150,7 @@ pub fn handle_start_streamer(app: &mut AutoOrthoApp) -> Task<Message> {
         ahead_km: stream.ahead_km,
         ready_km: stream.ready_km,
         move_threshold_km: stream.move_threshold_km,
+        simbrief_user_id: config.flight.simbrief_user_id.clone(),
     };
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -285,6 +286,7 @@ mod tests {
                 ahead_km: 3.0,
                 ready_km: 1.0,
                 move_threshold_km: 1.0,
+                simbrief_user_id: "".into(),
             },
             shutdown_rx,
         )
