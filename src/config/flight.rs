@@ -24,6 +24,10 @@ pub struct FlightConfig {
     pub near_airport_zoom: u32,
     #[serde(default = "default_use_simbrief_altitude")]
     pub use_simbrief_altitude: bool,
+    /// Skip the pre-prefetch cost-estimate confirm dialog and start immediately
+    /// (bead-5pr). Default false = show the tiles/GB/ETA estimate and confirm.
+    #[serde(default = "default_prefetch_auto_start")]
+    pub prefetch_auto_start: bool,
 }
 
 impl Default for FlightConfig {
@@ -38,6 +42,7 @@ impl Default for FlightConfig {
             airport_radius_nm: default_airport_radius_nm(),
             near_airport_zoom: default_near_airport_zoom(),
             use_simbrief_altitude: default_use_simbrief_altitude(),
+            prefetch_auto_start: default_prefetch_auto_start(),
         }
     }
 }
@@ -74,6 +79,10 @@ fn default_use_simbrief_altitude() -> bool {
     true
 }
 
+fn default_prefetch_auto_start() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +99,7 @@ mod tests {
         assert_eq!(config.airport_radius_nm, 60);
         assert_eq!(config.near_airport_zoom, 19);
         assert!(config.use_simbrief_altitude);
+        assert!(!config.prefetch_auto_start);
     }
 
     #[test]

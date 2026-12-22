@@ -4,6 +4,35 @@ use crate::ui::state::{AppState, ServiceStatus};
 use iced::widget::{button, column, container, row, rule, space, text};
 use iced::{Element, Fill, Length};
 
+/// bead-5pr: cost-estimate confirm dialog shown before a route prefetch starts.
+fn prefetch_confirm_dialog(est: &crate::ui::prefetch_state::CostEstimate) -> Element<'_, Message> {
+    let eta_min = (est.eta_seconds / 60.0).ceil() as u32;
+    container(
+        column![
+            text("Prefetch route — confirm cost estimate").size(15),
+            text(format!("Tiles: {}", est.tiles)).size(13),
+            text(format!("Download: {:.2} GB", est.download_gb)).size(13),
+            text(format!("Disk footprint: {:.2} GB", est.disk_gb)).size(13),
+            text(format!("Estimated time: ~{} min", eta_min)).size(13),
+            row![
+                button(text("Confirm").size(14))
+                    .padding([6, 16])
+                    .style(button::success)
+                    .on_press(Message::ConfirmPrefetchStart),
+                button(text("Cancel").size(14))
+                    .padding([6, 16])
+                    .style(button::secondary)
+                    .on_press(Message::CancelPrefetchStart),
+            ]
+            .spacing(8),
+        ]
+        .spacing(6),
+    )
+    .padding(12)
+    .style(container::rounded_box)
+    .into()
+}
+
 /// Main dashboard screen — real-time status and controls
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let title = text("Dashboard").size(28);
@@ -135,6 +164,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             }
 
             section = section.push(btn_row);
+
+            // bead-5pr: cost-estimate confirm dialog before starting prefetch.
+            if let Some(est) = state.prefetch.pending_estimate.as_ref() {
+                section = section.push(prefetch_confirm_dialog(est));
+            }
 
             // Prefetch progress / status
             if state.prefetch.running {

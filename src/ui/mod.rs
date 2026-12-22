@@ -183,6 +183,7 @@ pub enum Message {
     SetRoutePrefetchRadius(u32),
     SetPrefetchRoutePercent(u32),
     SetPrefetchAirports(bool),
+    SetPrefetchAutoStart(bool),
     SetAirportRadius(u32),
     FetchSimbrief,
     SimbriefLoaded(
@@ -196,6 +197,8 @@ pub enum Message {
 
     // Route prefetch
     PrefetchRoute,
+    ConfirmPrefetchStart,
+    CancelPrefetchStart,
     StopPrefetch,
     PrefetchProgress(u32, u32), // (completed, total)
     PrefetchComplete(String),
@@ -349,6 +352,9 @@ impl AutoOrthoApp {
             Message::SetPrefetchAirports(v) => {
                 handlers::set_prefetch_airports(&mut self.state, v);
             }
+            Message::SetPrefetchAutoStart(v) => {
+                handlers::set_prefetch_auto_start(&mut self.state, v);
+            }
             Message::SetAirportRadius(v) => {
                 handlers::set_airport_radius(&mut self.state, v);
             }
@@ -362,6 +368,10 @@ impl AutoOrthoApp {
             Message::SimbriefFailed(err) => handlers::handle_simbrief_failed(self, err),
             Message::ToggleSimbriefDetails => handlers::handle_toggle_simbrief_details(self),
             Message::PrefetchRoute => return handlers::handle_prefetch_route(self),
+            Message::ConfirmPrefetchStart => {
+                return handlers::handle_confirm_prefetch_start(self);
+            }
+            Message::CancelPrefetchStart => handlers::handle_cancel_prefetch_start(self),
             Message::StopPrefetch => handlers::handle_stop_prefetch(self),
             Message::PrefetchProgress(completed, total) => {
                 handlers::handle_prefetch_progress(self, completed, total)
@@ -1055,7 +1065,7 @@ fn boot() -> (AutoOrthoApp, Task<Message>) {
 
 /// Generate all DDS tile coordinates for a flight plan route.
 /// Returns tiles in route order (origin → destination) with duplicates removed.
-fn generate_route_tiles(
+pub(crate) fn generate_route_tiles(
     flight_plan: &crate::xplane::simbrief::FlightPlan,
     config: &crate::config::AutoOrthoConfig,
 ) -> Vec<(u32, u32)> {
@@ -1411,6 +1421,86 @@ mod tests {
         let mut app = AutoOrthoApp::new();
         let _ = app.update(Message::SetXPlanePath("/home/user/X-Plane 12".to_string()));
         assert_eq!(app.state.config.xplane_path, "/home/user/X-Plane 12");
+    }
+
+    // --- bead-5pr: prefetch cost-estimate confirm flow ---
+
+    fn test_flight_plan() -> crate::xplane::simbrief::FlightPlan {
+        use crate::xplane::simbrief::{FlightFix, FlightPlan};
+        let fix = |ident: &str, lat: f64, lon: f64, t: f32| FlightFix {
+            ident: ident.into(),
+            name: ident.into(),
+            fix_type: "apt".into(),
+            lat,
+            lon,
+            altitude_ft: 0.0,
+            ground_height_ft: 0.0,
+            time_total_sec: t,
+            time_leg_sec: 0.0,
+            ground_speed_kt: 0.0,
+        };
+        FlightPlan {
+            origin: "KLAS".into(),
+            destination: "KLAX".into(),
+            origin_elevation_ft: 0.0,
+            destination_elevation_ft: 0.0,
+            cruise_altitude_ft: 35000.0,
+            fixes: vec![
+                fix("KLAS", 36.08, -115.15, 0.0),
+                fix("KLAX", 33.94, -118.41, 2400.0),
+            ],
+        }
+    }
+
+    #[test]
+    fn test_set_prefetch_auto_start() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        assert!(!app.state.config.flight.prefetch_auto_start);
+        let _ = app.update(Message::SetPrefetchAutoStart(true));
+        assert!(app.state.config.flight.prefetch_auto_start);
+    }
+
+    #[test]
+    fn test_prefetch_route_confirm_shows_estimate() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state.config.flight.prefetch_auto_start = false;
+        app.state.simbrief.flight_plan = Some(test_flight_plan());
+        let _ = app.update(Message::PrefetchRoute);
+        assert!(
+            app.state.prefetch.pending_estimate.is_some(),
+            "confirm mode stages the cost estimate"
+        );
+        assert!(
+            !app.state.prefetch.running,
+            "must not start until confirmed"
+        );
+    }
+
+    #[test]
+    fn test_prefetch_confirm_starts_and_clears_estimate() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state.prefetch.pending_estimate =
+            Some(crate::ui::prefetch_state::estimate_route_cost(5));
+        app.state.simbrief.flight_plan = Some(test_flight_plan());
+        let _ = app.update(Message::ConfirmPrefetchStart);
+        assert!(
+            app.state.prefetch.pending_estimate.is_none(),
+            "confirm clears the dialog"
+        );
+        assert!(app.state.prefetch.running, "confirm starts the prefetch");
+    }
+
+    #[test]
+    fn test_prefetch_cancel_clears_estimate() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state.prefetch.pending_estimate =
+            Some(crate::ui::prefetch_state::estimate_route_cost(5));
+        let _ = app.update(Message::CancelPrefetchStart);
+        assert!(app.state.prefetch.pending_estimate.is_none());
     }
 
     #[test]

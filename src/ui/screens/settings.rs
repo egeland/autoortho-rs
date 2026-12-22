@@ -256,6 +256,35 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         ),
         tooltip(
             row![
+                text("Prefetch auto-start:").width(Length::Fixed(260.0)),
+                button(
+                    text(if state.config.flight.prefetch_auto_start {
+                        "Enabled"
+                    } else {
+                        "Disabled"
+                    })
+                    .size(14)
+                )
+                .padding([6, 16])
+                .style(if state.config.flight.prefetch_auto_start {
+                    button::success
+                } else {
+                    button::secondary
+                })
+                .on_press(Message::SetPrefetchAutoStart(!state.config.flight.prefetch_auto_start)),
+            ]
+            .spacing(12)
+            .align_y(iced::Alignment::Center),
+            container(
+                text("Skip the cost-estimate confirm dialog and start route prefetch immediately.")
+                    .size(12),
+            )
+            .padding(8)
+            .style(container::rounded_box),
+            tooltip::Position::Bottom,
+        ),
+        tooltip(
+            row![
                 text(format!(
                     "Airport Radius: {} nm",
                     state.config.flight.airport_radius_nm

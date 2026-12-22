@@ -13,7 +13,7 @@ Desktop GUI using iced (elm-inspired MVU): setup wizard, settings, dashboard, de
   - `mod.rs` — simple one-liner state setters (re-exported)
   - `cache.rs` — ClearDdsCache, SaveConfiguration
   - `dev_tools.rs` — FetchTestTile, TestFallbackLookup, SetTestLat/Lon/Zoom
-  - `prefetch.rs` — PrefetchRoute, StopPrefetch, PrefetchProgress, PrefetchComplete*
+  - `prefetch.rs` — PrefetchRoute (stages a `CostEstimate` confirm dialog unless `flight.prefetch_auto_start`), ConfirmPrefetchStart, CancelPrefetchStart, StopPrefetch, PrefetchProgress, PrefetchComplete* (bead-5pr)
   - `scenery.rs` — DownloadRegion, RefreshAvailableRegions, CancelDownload, UninstallRegion
   - `services.rs` — StartServices, StopServices, ServicesStarted, ServicesFailed, StartStreamer, StopStreamer, StreamerStarted, StreamerFailed (in-process streamer service + 1 Hz gate status poller)
   - `setup.rs` — BrowseXPlanePath, BrowseCacheDir, FolderPicked

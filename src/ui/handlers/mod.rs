@@ -159,6 +159,10 @@ pub fn set_prefetch_airports(state: &mut AppState, v: bool) {
     state.config.flight.prefetch_airports = v;
 }
 
+pub fn set_prefetch_auto_start(state: &mut AppState, v: bool) {
+    state.config.flight.prefetch_auto_start = v;
+}
+
 pub fn set_airport_radius(state: &mut AppState, v: u32) {
     state.config.flight.airport_radius_nm = v;
 }
@@ -207,8 +211,9 @@ pub use dev_tools::{
     handle_test_tile_complete, handle_test_tile_failed,
 };
 pub use prefetch::{
-    handle_prefetch_complete, handle_prefetch_complete_cache_full, handle_prefetch_failed,
-    handle_prefetch_progress, handle_prefetch_route, handle_stop_prefetch,
+    handle_cancel_prefetch_start, handle_confirm_prefetch_start, handle_prefetch_complete,
+    handle_prefetch_complete_cache_full, handle_prefetch_failed, handle_prefetch_progress,
+    handle_prefetch_route, handle_stop_prefetch,
 };
 pub use scenery::{
     handle_cancel_download, handle_clean_region_downloads, handle_cover_pack,

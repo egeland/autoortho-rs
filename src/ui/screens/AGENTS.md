@@ -11,11 +11,12 @@ Each file implements one screen's `view()` and associated message handling:
 - `welcome.rs` — First-run welcome wizard
 - `setup.rs` — X-Plane path configuration
 - `settings.rs` — Config editor (zoom rules, cache, provider, UI scale)
-- `dashboard.rs` — Live status display, tile stats, flight info; "X-Plane Tile
-  Requests" row pulses on mount DDS reads (mount_activity_status helper,
-  stats via AppState.stats refreshed each Tick); Services section has a
-  Streamer row with its own Start/Stop toggle and live queue/position detail
-  (streamer_detail_text helper, bead-wct)
+- `dashboard.rs` — Live status display, tile stats, flight info; Services
+  section has a Streamer row with its own Start/Stop toggle and live
+  queue/position detail (streamer_detail_text helper, bead-wct). Route
+  Prefetch stages a cost-estimate confirm dialog (tiles/GB/ETA) before
+  starting unless `flight.prefetch_auto_start` (prefetch_confirm_dialog,
+  bead-5pr)
 - `developer.rs` — Debug tools, test tile generation
 - `scenery.rs` — Scenery pack management UI
 - `about.rs` — Version info, links

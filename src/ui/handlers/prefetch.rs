@@ -13,6 +13,24 @@ pub fn handle_prefetch_route(app: &mut AutoOrthoApp) -> Task<Message> {
         return Task::none();
     };
 
+    // bead-5pr: unless auto-start is enabled, surface the cost estimate and
+    // require confirmation before committing to the prefetch.
+    if !app.state.config.flight.prefetch_auto_start {
+        let tiles = crate::ui::generate_route_tiles(&flight_plan, &app.state.config).len() as u32;
+        app.state.prefetch.pending_estimate =
+            Some(crate::ui::prefetch_state::estimate_route_cost(tiles));
+        return Task::none();
+    }
+
+    start_prefetch(app, flight_plan)
+}
+
+/// Start a route prefetch (state setup + background task). Shared by the
+/// auto-start path and the confirm-dialog path (bead-5pr).
+fn start_prefetch(
+    app: &mut AutoOrthoApp,
+    flight_plan: crate::xplane::simbrief::FlightPlan,
+) -> Task<Message> {
     let num_fixes = app.state.simbrief.fixes.len();
     app.state.prefetch.waypoint_progress.init(num_fixes);
     app.state.prefetch.waypoint_status =
@@ -45,6 +63,23 @@ pub fn handle_prefetch_route(app: &mut AutoOrthoApp) -> Task<Message> {
             Err(e) => Message::PrefetchFailed(e),
         },
     )
+}
+
+/// Confirm the pending cost estimate and start the prefetch (bead-5pr).
+pub fn handle_confirm_prefetch_start(app: &mut AutoOrthoApp) -> Task<Message> {
+    app.state.prefetch.pending_estimate = None;
+    match app.state.simbrief.flight_plan.clone() {
+        Some(flight_plan) => start_prefetch(app, flight_plan),
+        None => {
+            app.state.prefetch.status = Some("No flight plan loaded".to_string());
+            Task::none()
+        }
+    }
+}
+
+/// Dismiss the pending cost estimate without starting (bead-5pr).
+pub fn handle_cancel_prefetch_start(app: &mut AutoOrthoApp) {
+    app.state.prefetch.pending_estimate = None;
 }
 
 pub fn handle_stop_prefetch(app: &mut AutoOrthoApp) {

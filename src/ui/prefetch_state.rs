@@ -50,6 +50,35 @@ impl WaypointPrefetchProgress {
     }
 }
 
+/// Rough per-tile cost assumptions for the prefetch estimate (bead-5pr).
+/// Static until a measured fetch-rate store exists (the bead allows "static
+/// assumption otherwise"; per-tile elapsed is currently only debug-logged).
+/// Tune as real-world data arrives.
+pub const ESTIMATE_DOWNLOAD_BYTES_PER_TILE: f64 = 3.0 * 1024.0 * 1024.0; // ~256 JPEG chunks
+pub const ESTIMATE_DISK_BYTES_PER_TILE: f64 = 4096.0 * 4096.0; // 4096² BC3/DXT5 DDS (1 byte/px)
+pub const ESTIMATE_SECONDS_PER_TILE: f64 = 4.0; // ~ao-pc E2E uncached; throttling is slower
+
+/// Cost estimate for a route prefetch, shown before committing (bead-5pr).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CostEstimate {
+    pub tiles: u32,
+    pub download_gb: f64,
+    pub disk_gb: f64,
+    pub eta_seconds: f64,
+}
+
+/// Estimate the cost of prefetching `tiles` tiles from static per-tile
+/// assumptions. Pure — the testable seam for bead-5pr.
+pub fn estimate_route_cost(tiles: u32) -> CostEstimate {
+    let n = tiles as f64;
+    CostEstimate {
+        tiles,
+        download_gb: n * ESTIMATE_DOWNLOAD_BYTES_PER_TILE / 1e9,
+        disk_gb: n * ESTIMATE_DISK_BYTES_PER_TILE / 1e9,
+        eta_seconds: n * ESTIMATE_SECONDS_PER_TILE,
+    }
+}
+
 /// Route prefetch state.
 #[derive(Debug, Clone)]
 pub struct PrefetchState {
@@ -67,6 +96,9 @@ pub struct PrefetchState {
     pub waypoint_progress: std::sync::Arc<WaypointPrefetchProgress>,
     /// Snapshot of per-waypoint status for display in view
     pub waypoint_status: Vec<WaypointPrefetchStatus>,
+    /// Cost estimate awaiting confirmation (bead-5pr). Some = show the confirm
+    /// dialog before starting; None = no pending confirmation.
+    pub pending_estimate: Option<CostEstimate>,
 }
 
 impl Default for PrefetchState {
@@ -85,6 +117,7 @@ impl PrefetchState {
             cancel: None,
             waypoint_progress: std::sync::Arc::new(WaypointPrefetchProgress::new()),
             waypoint_status: Vec::new(),
+            pending_estimate: None,
         }
     }
 
@@ -283,5 +316,40 @@ mod tests {
         assert_eq!(state.waypoint_status[0], WaypointPrefetchStatus::Completed);
         assert_eq!(state.waypoint_status[1], WaypointPrefetchStatus::InProgress);
         assert_eq!(state.waypoint_status[2], WaypointPrefetchStatus::NotStarted);
+    }
+
+    #[test]
+    fn test_estimate_route_cost_zero() {
+        let e = estimate_route_cost(0);
+        assert_eq!(e.tiles, 0);
+        assert_eq!(e.download_gb, 0.0);
+        assert_eq!(e.disk_gb, 0.0);
+        assert_eq!(e.eta_seconds, 0.0);
+    }
+
+    #[test]
+    fn test_estimate_route_cost_scales_per_tile() {
+        let e = estimate_route_cost(100);
+        assert_eq!(e.tiles, 100);
+        // 100 * 3 MiB / 1e9 ≈ 0.3146 GB
+        assert!(
+            (e.download_gb - 0.3146).abs() < 0.001,
+            "download_gb={}",
+            e.download_gb
+        );
+        // 100 * 4096² / 1e9 ≈ 1.6777 GB
+        assert!((e.disk_gb - 1.6777).abs() < 0.001, "disk_gb={}", e.disk_gb);
+        // 100 * 4 s = 400 s
+        assert!(
+            (e.eta_seconds - 400.0).abs() < 0.001,
+            "eta={}",
+            e.eta_seconds
+        );
+    }
+
+    #[test]
+    fn test_prefetch_state_pending_estimate_default_none() {
+        let state = PrefetchState::new();
+        assert!(state.pending_estimate.is_none());
     }
 }
