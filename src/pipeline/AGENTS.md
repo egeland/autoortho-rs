@@ -18,7 +18,10 @@ Image processing pipeline: JPEG decode → DDS generation, memory budget managem
 - All DDS output is 4096×4096 BC3 format
 - DDS size contract is `dds_file_size_4096_bc3()` in `dds.rs` (4096×4096 BC3
   + mipmap chain); consumers must match it
-- Cache entries keyed by `(row, col, maptype, zoom)`
+- Cache entries keyed by `(row, col, maptype, zoom)` — `DdsCache::tile_key` is
+  the single source of that shape (canonical since bead-ntj). Legacy
+  `{col}_{row}_{map}_z{zoom}` keys are read-compat only (FallbackSystem,
+  `healer::parse_tile_key`); never write them
 - Budget limits: `dds_memory_cache_mb`, `chunk_memory_cache_mb`
 - `DdsCacheMetadata` v3 JSON sidecar (.ddm); additive fields need `#[serde(default)]`
   so pre-existing sidecars still load (`attempts` is one)

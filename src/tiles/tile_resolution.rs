@@ -90,7 +90,7 @@ impl TileResolution {
         maptype: &str,
         zoom: u32,
     ) -> Result<ResolvedTile, TileGeneratorError> {
-        let tile_key = format!("{}_{}_{}_{}", row, col, maptype, zoom);
+        let tile_key = crate::pipeline::cache::DdsCache::tile_key(row, col, maptype, zoom);
 
         // Check tile cache (memory → disk → upserving)
         if let Some(dds_arc) = self.tile_cache.get(&tile_key) {
@@ -159,7 +159,7 @@ impl TileResolution {
         zoom: u32,
         attempts: u32,
     ) -> Result<ResolvedTile, TileGeneratorError> {
-        let tile_key = format!("{}_{}_{}_{}", row, col, maptype, zoom);
+        let tile_key = crate::pipeline::cache::DdsCache::tile_key(row, col, maptype, zoom);
 
         let result = self
             .tile_generator
@@ -274,6 +274,27 @@ mod tests {
         assert_eq!(meta.fallback_indices.len(), 256);
         assert!(meta.needs_healing(), "incomplete tile must be marked");
         assert_eq!(meta.attempts, 0, "fresh build has no healing attempts");
+    }
+
+    /// bead-ntj: a tile written by resolve must survive a "restart" — a
+    /// freshly opened DdsCache on the same dir finds it under the canonical
+    /// key. This is the persistence streamer/prepare/healer now inherit.
+    #[tokio::test]
+    async fn test_resolve_tile_survives_cache_reopen() {
+        let tmp = crate::test_utils::temp_dir();
+        let res = make_disk_resolution(&tmp);
+        res.resolve(100, 200, "BI", 16).await.unwrap();
+        drop(res);
+
+        let dds_dir = tmp.path().join("dds");
+        let mut reopened =
+            crate::pipeline::cache::DdsCache::open(dds_dir, 64 * 1024 * 1024).unwrap();
+        let key = crate::pipeline::cache::DdsCache::tile_key(100, 200, "BI", 16);
+        assert_eq!(key, "100_200_BI_16", "canonical key shape");
+        let (_dds, meta) = reopened
+            .get(&key)
+            .expect("tile must persist across cache reopen");
+        assert!(meta.needs_healing());
     }
 
     #[tokio::test]

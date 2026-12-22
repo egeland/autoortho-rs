@@ -18,7 +18,7 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
 - `fallback.rs` — `FallbackConfig`, `FallbackLevel`, fallback DDS generation
 - `rate_limiter.rs` — Per-provider rate limiting
 - `apple_token.rs` — Apple Maps token handling
-- `tile_cache.rs` — In-memory tile cache
+- `tile_cache.rs` — tile cache: memory LRU + optional `DdsCache` disk backend + upserving
 - `tile_generator.rs` — Tile generation pipeline
 - `tile_resolution.rs` — Tile resolution orchestrator
 - `healer.rs` — background re-generation of incomplete disk-cached tiles + re-materialization of healed files into installed packs
@@ -49,8 +49,10 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
   `docs/adr/background-tile-healing.md`
 - `Chunk::set_fetching` transitions from `Missing` OR `Error` — an error-state
   chunk is re-fetchable, so healing does not depend on LRU eviction
-- Disk cache keys come in two formats: `row_col_MAP_zoom` (TileResolution) and
-  `col_row_MAP_zzoom` (fallback up-serving); `healer::parse_tile_key` accepts both
+- Disk cache keys: canonical `row_col_MAP_zoom` (`DdsCache::tile_key`, used by
+  TileResolution, prefetch, fallback writes — bead-ntj). Legacy
+  `col_row_MAP_zzoom` entries are read-compat only (FallbackSystem lower-zoom
+  scan, `healer::parse_tile_key`); never write them
 - `FailoverProvider` wraps the configured primary with an evidence-backed backup
   chain (`failover_chain_ids`): non-Bing/Esri → BI→ARC, BI → ARC→YNDX,
   ARC → BI→YNDX; never includes GO2 (ToS bans bulk tile download). Error budget

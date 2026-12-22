@@ -178,7 +178,15 @@ impl TileSource for TileResolution {
 /// Build the production [`TileResolution`] source for a named provider
 /// (e.g. "ARC"). Used by the CLI prepare command and the phase-3 streamer
 /// daemon; wiring matches the serving path the mount used to construct.
-pub fn production_source(provider: &str) -> Result<TileResolution, String> {
+///
+/// `dds_cache`: when given, generated tiles persist to the shared disk
+/// cache (bead-ntj) so the healer finds incomplete tiles and GUI route
+/// prefetch entries are reused instead of re-downloaded. `None` =
+/// memory-only (64 entries), the pre-ntj behavior.
+pub fn production_source(
+    provider: &str,
+    dds_cache: Option<std::sync::Arc<parking_lot::Mutex<crate::pipeline::cache::DdsCache>>>,
+) -> Result<TileResolution, String> {
     let prov = ProviderFactory::create_failover(provider)
         .ok_or_else(|| format!("unknown tile provider: {provider}"))?;
     let fetcher = std::sync::Arc::new(TileFetcher::with_rate_limit(
@@ -187,8 +195,12 @@ pub fn production_source(provider: &str) -> Result<TileResolution, String> {
         RateLimitConfig::default().requests_per_second,
     ));
     let generator = std::sync::Arc::new(TileGenerator::new(fetcher, provider));
+    let tile_cache = match dds_cache {
+        Some(cache) => TileCache::from_disk_arc(64, cache),
+        None => TileCache::new(64),
+    };
     Ok(TileResolution::new(
-        std::sync::Arc::new(TileCache::new(64)),
+        std::sync::Arc::new(tile_cache),
         generator,
     ))
 }
@@ -600,10 +612,27 @@ mod tests {
     fn test_production_source_exposes_provider_health() {
         // bead-1wm pass-through chain: production_source -> TileResolution ->
         // TileGenerator -> TileFetcher -> FailoverProvider.
-        let src = production_source("ARC").unwrap();
+        let src = production_source("ARC", None).unwrap();
         let h = src.provider_health().expect("failover-wrapped");
         assert_eq!(h.primary_id, "ARC");
         assert!(!h.demoted);
+    }
+
+    /// bead-ntj: the streamer/healer/prepare source must carry the disk
+    /// cache when one is supplied — otherwise heal_pass scans an empty
+    /// index and prefetched tiles are re-downloaded.
+    #[test]
+    fn test_production_source_attaches_disk_cache() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cache = Arc::new(parking_lot::Mutex::new(
+            crate::pipeline::cache::DdsCache::open(tmp.path().join("dds"), 64 * 1024 * 1024)
+                .unwrap(),
+        ));
+        let src = production_source("ARC", Some(cache)).unwrap();
+        assert!(src.tile_cache().has_disk());
+
+        let src = production_source("ARC", None).unwrap();
+        assert!(!src.tile_cache().has_disk());
     }
 
     // -----------------------------------------------------------------------

@@ -707,6 +707,10 @@ pub struct StreamConfig {
     /// SimBrief user id; when non-empty the streamer fetches the filed route
     /// at startup and follows it (bead-j95). Empty = straight-track prefetch.
     pub simbrief_user_id: String,
+    /// Shared DDS disk cache (bead-ntj). When set, generated tiles persist
+    /// to `<cache_dir>/dds` and the healer + GUI route prefetch share the
+    /// same entries. None = memory-only (pre-ntj behavior).
+    pub dds_cache: Option<std::sync::Arc<parking_lot::Mutex<crate::pipeline::cache::DdsCache>>>,
 }
 
 /// A running stream service: gate query server + materialization worker +
@@ -757,6 +761,7 @@ pub async fn start_service(
         ready_km,
         move_threshold_km,
         simbrief_user_id,
+        dds_cache,
     } = config;
 
     let pack_set = load_packs(&packs).map_err(|e| format!("load packs: {e}"))?;
@@ -766,7 +771,7 @@ pub async fn start_service(
     );
 
     // Fail fast on a bad provider before anything is spawned.
-    let source: Arc<TileResolution> = Arc::new(production_source(&provider)?);
+    let source: Arc<TileResolution> = Arc::new(production_source(&provider, dds_cache)?);
 
     // SimBrief route (bead-j95): fetch the filed plan at startup so the
     // path-ahead follows the route instead of straight track. Best-effort —
@@ -1399,6 +1404,7 @@ mod tests {
                 ready_km: 1.0,
                 move_threshold_km: 1.0,
                 simbrief_user_id: "".into(),
+                dds_cache: None,
             },
             shutdown_rx,
             None,
@@ -1484,6 +1490,7 @@ mod tests {
                 ready_km: 1.0,
                 move_threshold_km: 1.0,
                 simbrief_user_id: "".into(),
+                dds_cache: None,
             },
             shutdown_rx,
             Some(cap.clone()),

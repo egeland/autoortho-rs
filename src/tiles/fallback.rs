@@ -143,13 +143,19 @@ impl FallbackSystem {
                 continue;
             }
 
-            let key = DdsCache::tile_key(col, row, zoom, maptype);
-            let dds_path = cache_base.join(format!("{}.dds.zst", key));
+            // Canonical key first, then legacy pre-bead-ntj prefetch format.
+            let keys = [
+                DdsCache::tile_key(row, col, maptype, zoom),
+                format!("{}_{}_{}_z{}", col, row, maptype, zoom),
+            ];
+            for key in keys {
+                let dds_path = cache_base.join(format!("{}.dds.zst", key));
 
-            if dds_path.exists()
-                && let Ok((data, _meta)) = self.load_cached_dds(&dds_path)
-            {
-                return Some((data, zoom));
+                if dds_path.exists()
+                    && let Ok((data, _meta)) = self.load_cached_dds(&dds_path)
+                {
+                    return Some((data, zoom));
+                }
             }
         }
 
@@ -222,7 +228,7 @@ mod tests {
         let cache_dir = fb.cache_dir.join("dds");
         std::fs::create_dir_all(&cache_dir).unwrap();
 
-        let key = DdsCache::tile_key(100, 200, 10, "ARC");
+        let key = DdsCache::tile_key(200, 100, "ARC", 10);
         let dds_path = cache_dir.join(format!("{}.dds.zst", key));
         std::fs::write(&dds_path, vec![0x41, 0x42, 0x43]).unwrap();
 
@@ -238,7 +244,7 @@ mod tests {
         let cache_dir = fb.cache_dir.join("dds");
         std::fs::create_dir_all(&cache_dir).unwrap();
 
-        let key = DdsCache::tile_key(100, 200, 14, "ARC");
+        let key = DdsCache::tile_key(200, 100, "ARC", 14);
         let dds_path = cache_dir.join(format!("{}.dds.zst", key));
 
         let original_data = vec![0x41, 0x42, 0x43];
@@ -252,6 +258,33 @@ mod tests {
         assert_eq!(zoom, 14);
     }
 
+    /// Legacy pre-bead-ntj prefetch entries used `{col}_{row}_{map}_z{zoom}`.
+    /// Existing caches on disk keep working: fallback reads both formats.
+    #[test]
+    fn test_fallback_reads_legacy_key_format() {
+        let fb = test_fallback_system();
+        assert!(fb.config.cache_fallback);
+
+        let cache_dir = fb.cache_dir.join("dds");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        // Legacy format written by old prefetch: col=100, row=200, zoom 14.
+        let legacy_key = "100_200_ARC_z14";
+        let dds_path = cache_dir.join(format!("{}.dds.zst", legacy_key));
+        let original_data = vec![0x41, 0x42, 0x43];
+        let compressed = zstd::encode_all(original_data.as_slice(), 0).unwrap();
+        std::fs::write(&dds_path, compressed).unwrap();
+
+        let result = fb.find_fallback(200, 100, "ARC", 16);
+        assert!(
+            result.is_some(),
+            "legacy-format cache entry must still be found"
+        );
+        let (data, zoom) = result.unwrap();
+        assert_eq!(data, original_data);
+        assert_eq!(zoom, 14);
+    }
+
     #[test]
     fn test_fallback_cache_disabled() {
         let mut fb = test_fallback_system();
@@ -260,7 +293,7 @@ mod tests {
         let cache_dir = fb.cache_dir.join("dds");
         std::fs::create_dir_all(&cache_dir).unwrap();
 
-        let key = DdsCache::tile_key(100, 200, 14, "ARC");
+        let key = DdsCache::tile_key(200, 100, "ARC", 14);
         let dds_path = cache_dir.join(format!("{}.dds.zst", key));
         std::fs::write(&dds_path, vec![0x41, 0x42, 0x43]).unwrap();
 
@@ -276,7 +309,7 @@ mod tests {
         let cache_dir = fb.cache_dir.join("dds");
         std::fs::create_dir_all(&cache_dir).unwrap();
 
-        let key = DdsCache::tile_key(100, 200, 14, "ARC");
+        let key = DdsCache::tile_key(200, 100, "ARC", 14);
         let dds_path = cache_dir.join(format!("{}.dds.zst", key));
         std::fs::write(&dds_path, vec![0x41, 0x42, 0x43]).unwrap();
 

@@ -237,6 +237,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 &provider,
                 placeholder_fill,
                 cover_pack,
+                autoortho_lib::app_context::AppContext::new_cache(&config),
             ));
         }
         Commands::Run => {
@@ -559,6 +560,8 @@ async fn run_stream(
             ready_km: ready_km.unwrap_or(stream.ready_km),
             move_threshold_km: stream.move_threshold_km,
             simbrief_user_id: config.flight.simbrief_user_id.clone(),
+            // bead-ntj: persist streamer tiles to the shared disk cache.
+            dds_cache: autoortho_lib::app_context::AppContext::new_cache(config),
         },
         shutdown_rx,
         None, // CLI stream: no shared GUI/webui tracker to bridge into
@@ -574,6 +577,7 @@ async fn run_stream(
 
 /// Pre-flight materialization: fill a pack's `textures/` with real DDS for
 /// a flight area so X-Plane reads real files with no mount running.
+#[allow(clippy::too_many_arguments)]
 async fn run_prepare(
     pack: &Path,
     lat: f64,
@@ -582,6 +586,7 @@ async fn run_prepare(
     provider: &str,
     placeholder_fill: bool,
     cover_pack: bool,
+    dds_cache: Option<std::sync::Arc<parking_lot::Mutex<autoortho_lib::pipeline::cache::DdsCache>>>,
 ) -> Result<(), Box<dyn Error>> {
     use autoortho_lib::scenery::materialize::{
         LatLonBox, PackTile, pack_tiles, prepare_region, production_source, validate_dds,
@@ -649,7 +654,7 @@ async fn run_prepare(
         return Ok(());
     }
 
-    let source = production_source(provider)?;
+    let source = production_source(provider, dds_cache)?;
     let started = std::time::Instant::now();
     let mut last_report = 0usize;
     let summary = prepare_region(&source, pack, &tiles, &bbox, |tick| {

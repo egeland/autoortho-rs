@@ -186,9 +186,13 @@ impl DdsCache {
         }
     }
 
-    /// Generate the cache key for a tile.
-    pub fn tile_key(tile_col: u32, tile_row: u32, zoom: u32, maptype: &str) -> String {
-        format!("{}_{}_{}_z{}", tile_col, tile_row, maptype, zoom)
+    /// Canonical cache key: `{row}_{col}_{map}_{zoom}` — the same shape
+    /// TileResolution/TileCache build inline (bead-ntj), so prefetch,
+    /// fallback and resolution all hit the same disk entries.
+    /// Legacy `{col}_{row}_{map}_z{zoom}` entries are read-compat only
+    /// (FallbackSystem, healer::parse_tile_key).
+    pub fn tile_key(tile_row: u32, tile_col: u32, maptype: &str, zoom: u32) -> String {
+        format!("{}_{}_{}_{}", tile_row, tile_col, maptype, zoom)
     }
 
     fn dds_path(&self, key: &str) -> PathBuf {
@@ -396,7 +400,7 @@ mod tests {
     fn test_metadata_attempts_and_fallback_roundtrip() {
         let tmp_dir = TempDir::new().unwrap();
         let mut cache = DdsCache::new(tmp_dir.path().to_path_buf(), 1024 * 1024);
-        let key = DdsCache::tile_key(54321, 12345, 16, "BI");
+        let key = DdsCache::tile_key(12345, 54321, "BI", 16);
 
         let mut meta = sample_metadata();
         meta.fallback_indices = vec![3, 17, 200];
@@ -524,8 +528,11 @@ mod tests {
 
     #[test]
     fn test_tile_key_format() {
-        let key = DdsCache::tile_key(100, 200, 16, "BI");
-        assert_eq!(key, "100_200_BI_z16");
+        // Canonical "resolution" key shape (bead-ntj): identical to the key
+        // TileResolution builds inline, so prefetch/fallback/resolution all
+        // hit the same disk entries. Args are (row, col) — matching metadata.
+        let key = DdsCache::tile_key(200, 100, "BI", 16);
+        assert_eq!(key, "200_100_BI_16");
     }
 
     #[test]

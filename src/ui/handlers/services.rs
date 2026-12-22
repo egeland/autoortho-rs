@@ -151,6 +151,9 @@ pub fn handle_start_streamer(app: &mut AutoOrthoApp) -> Task<Message> {
         ready_km: stream.ready_km,
         move_threshold_km: stream.move_threshold_km,
         simbrief_user_id: config.flight.simbrief_user_id.clone(),
+        // bead-ntj: share the GUI disk cache so streamer tiles persist and
+        // route-prefetch entries are reused instead of re-downloaded.
+        dds_cache: crate::app_context::AppContext::new_cache(&config),
     };
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -313,6 +316,7 @@ mod tests {
                 ready_km: 1.0,
                 move_threshold_km: 1.0,
                 simbrief_user_id: "".into(),
+                dds_cache: None,
             },
             shutdown_rx,
             None,

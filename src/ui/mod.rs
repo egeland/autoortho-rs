@@ -1226,10 +1226,10 @@ pub(crate) async fn prefetch_route_impl(
         }
 
         let key = DdsCache::tile_key(
-            dds_col,
             dds_row,
-            config.flight.near_airport_zoom,
+            dds_col,
             &config.tile.provider,
+            config.flight.near_airport_zoom,
         );
 
         if cache.promote(&key) {
@@ -1248,10 +1248,10 @@ pub(crate) async fn prefetch_route_impl(
         .iter()
         .map(|&(row, col)| {
             DdsCache::tile_key(
-                col,
                 row,
-                config.flight.near_airport_zoom,
+                col,
                 &config.tile.provider,
+                config.flight.near_airport_zoom,
             )
         })
         .collect();
@@ -1385,10 +1385,10 @@ pub(crate) async fn prefetch_route_impl(
             };
 
             let key = DdsCache::tile_key(
-                dds_col,
                 dds_row,
-                config.flight.near_airport_zoom,
+                dds_col,
                 &config.tile.provider,
+                config.flight.near_airport_zoom,
             );
             let metadata = crate::pipeline::cache::DdsCacheMetadata {
                 v: 3,
@@ -1833,7 +1833,7 @@ mod tests {
         std::fs::create_dir_all(&cache_dir).unwrap();
 
         let mut cache = DdsCache::open(cache_dir, 1024 * 1024).unwrap();
-        let key = DdsCache::tile_key(100, 200, 14, "ARC");
+        let key = DdsCache::tile_key(200, 100, "ARC", 14);
         let dds_data = vec![0u8; 1024];
         let metadata = DdsCacheMetadata {
             v: 3,

@@ -191,6 +191,12 @@ impl TileCache {
         }
     }
 
+    /// Whether a disk cache backs this tile cache (bead-ntj: prod wiring
+    /// must attach one or the healer/resolution disk paths are dead).
+    pub fn has_disk(&self) -> bool {
+        self.disk.is_some()
+    }
+
     /// Clear both memory and disk caches.
     pub fn clear(&self) -> Result<(), String> {
         self.memory.write().clear();
