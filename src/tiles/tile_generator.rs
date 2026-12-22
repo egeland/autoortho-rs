@@ -31,6 +31,12 @@ pub struct TileGenerator {
 }
 
 impl TileGenerator {
+    /// Health snapshot of the fetcher's provider when it has failover
+    /// (bead-1wm pass-through for the streamer gate).
+    pub fn provider_health(&self) -> Option<crate::tiles::provider::ProviderHealth> {
+        self.fetcher.provider_health()
+    }
+
     pub fn new(fetcher: Arc<TileFetcher>, default_provider: &str) -> Self {
         Self {
             fetcher,

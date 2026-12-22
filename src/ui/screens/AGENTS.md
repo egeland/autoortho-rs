@@ -13,7 +13,8 @@ Each file implements one screen's `view()` and associated message handling:
 - `settings.rs` — Config editor (zoom rules, cache, provider, UI scale)
 - `dashboard.rs` — Live status display, tile stats, flight info; Services
   section has a Streamer row with its own Start/Stop toggle and live
-  queue/position detail (streamer_detail_text helper, bead-wct). Route
+  queue/position detail (streamer_detail_text helper, bead-wct), plus
+  provider failover state from the gate AOQ2 health poll (bead-1wm). Route
   Prefetch stages a cost-estimate confirm dialog (tiles/GB/ETA) before
   starting unless `flight.prefetch_auto_start` (prefetch_confirm_dialog,
   bead-5pr)

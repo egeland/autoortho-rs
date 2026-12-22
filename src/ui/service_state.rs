@@ -16,6 +16,10 @@ pub struct StreamerLive {
     pub pos: crate::streamer::PositionStore,
     /// Latest gate snapshot, refreshed by the status poller.
     pub latest: std::sync::Arc<parking_lot::Mutex<Option<crate::streamer::GateStatus>>>,
+    /// Latest provider failover health, refreshed by the status poller
+    /// (bead-1wm). None until the first AOR2 reply, or when the daemon
+    /// reports no failover state.
+    pub health: std::sync::Arc<parking_lot::Mutex<Option<crate::tiles::provider::ProviderHealth>>>,
 }
 
 /// Runtime service status
@@ -153,6 +157,7 @@ mod tests {
             gate_addr: "127.0.0.1:4390".parse().unwrap(),
             pos: std::sync::Arc::new(std::sync::Mutex::new(None)),
             latest: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+            health: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         });
         state.stop_streamer();
         assert_eq!(state.streamer, ServiceStatus::Stopped);

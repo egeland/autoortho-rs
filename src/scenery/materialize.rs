@@ -596,6 +596,16 @@ mod tests {
     use crate::tiles::dds_path::DdsPathParser;
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn test_production_source_exposes_provider_health() {
+        // bead-1wm pass-through chain: production_source -> TileResolution ->
+        // TileGenerator -> TileFetcher -> FailoverProvider.
+        let src = production_source("ARC").unwrap();
+        let h = src.provider_health().expect("failover-wrapped");
+        assert_eq!(h.primary_id, "ARC");
+        assert!(!h.demoted);
+    }
+
     // -----------------------------------------------------------------------
     // Path contract (locked to tiles::dds_path::DdsPathParser — no fuse dep).
     // -----------------------------------------------------------------------

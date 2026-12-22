@@ -198,6 +198,7 @@ pub fn handle_start_streamer(app: &mut AutoOrthoApp) -> Task<Message> {
 async fn poll_gate(
     gate_addr: SocketAddr,
     latest: Arc<parking_lot::Mutex<Option<crate::streamer::GateStatus>>>,
+    health: Arc<parking_lot::Mutex<Option<crate::tiles::provider::ProviderHealth>>>,
     shutdown: watch::Receiver<bool>,
 ) {
     let socket = match tokio::net::UdpSocket::bind("127.0.0.1:0").await {
@@ -218,6 +219,7 @@ async fn poll_gate(
             .is_err()
         {
             *latest.lock() = None;
+            *health.lock() = None;
             continue;
         }
         let reply =
@@ -227,6 +229,22 @@ async fn poll_gate(
                 .and_then(|r| r.ok())
                 .and_then(|n| crate::streamer::parse_reply(&buf[..n]));
         *latest.lock() = reply;
+        // Provider failover health (bead-1wm): AOQ2 -> AOR2. Silence leaves
+        // health None and the row hides the provider part.
+        if socket
+            .send_to(crate::streamer::GATE_HEALTH_QUERY_PACKET, gate_addr)
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        let hreply =
+            tokio::time::timeout(std::time::Duration::from_millis(500), socket.recv(&mut buf))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .and_then(|n| crate::streamer::parse_health_reply(&buf[..n]));
+        *health.lock() = hreply;
     }
 }
 
@@ -249,16 +267,19 @@ pub fn handle_streamer_started(
         return;
     };
     app.state.services.set_streamer(ServiceStatus::Running);
+    let health: Arc<parking_lot::Mutex<Option<crate::tiles::provider::ProviderHealth>>> =
+        Arc::new(parking_lot::Mutex::new(None));
     app.state.services.streamer_live = Some(StreamerLive {
         gate_addr,
         pos,
         latest: latest.clone(),
+        health: health.clone(),
     });
     // The status poller stops when the streamer's shutdown channel fires.
     let rx = tx.subscribe();
     let rt = app.runtime.clone();
     rt.spawn(async move {
-        poll_gate(gate_addr, latest, rx).await;
+        poll_gate(gate_addr, latest, health, rx).await;
     });
 }
 
@@ -301,19 +322,26 @@ mod tests {
 
         let latest: Arc<parking_lot::Mutex<Option<crate::streamer::GateStatus>>> =
             Arc::new(parking_lot::Mutex::new(None));
+        let health: Arc<parking_lot::Mutex<Option<crate::tiles::provider::ProviderHealth>>> =
+            Arc::new(parking_lot::Mutex::new(None));
         let (poll_tx, poll_rx) = tokio::sync::watch::channel(false);
-        let poller = tokio::spawn(poll_gate(svc.gate_addr, latest.clone(), poll_rx));
+        let poller = tokio::spawn(poll_gate(
+            svc.gate_addr,
+            latest.clone(),
+            health.clone(),
+            poll_rx,
+        ));
 
         // First poll lands within ~1s: position known, empty pack -> ready
         // with nothing pending (matches the AOR1 1 0 0 contract).
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            if latest.lock().is_some() {
+            if latest.lock().is_some() && health.lock().is_some() {
                 break;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "poller never produced a gate snapshot"
+                "poller never produced a gate snapshot or health reply"
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
@@ -326,6 +354,11 @@ mod tests {
                 total: 0
             })
         );
+        // The real service wraps its provider in failover (bead-p8y), so the
+        // health poll must land with the configured primary id (bead-1wm).
+        let h = health.lock().clone().expect("health reply");
+        assert_eq!(h.primary_id, "ARC");
+        assert!(!h.demoted);
 
         poll_tx.send(true).unwrap();
         poller.await.unwrap();

@@ -409,6 +409,19 @@ pub(crate) fn streamer_detail_text(
             parts.push("ready".to_string());
         }
     }
+    // Provider failover state (bead-1wm): which source is serving, and
+    // whether the primary is demoted with a retry window left.
+    if let Some(h) = &*live.health.lock() {
+        if h.demoted {
+            let mins = h.demote_remaining_secs.unwrap_or(0).div_ceil(60);
+            parts.push(format!(
+                "failover — {} demoted, retry in {}m",
+                h.primary_id, mins
+            ));
+        } else {
+            parts.push(format!("{} (primary)", h.primary_id));
+        }
+    }
     // PositionStore uses a std Mutex (poisonable); degrade gracefully rather
     // than panicking the render thread.
     let pos = live.pos.lock().ok().and_then(|g| g.as_ref().copied());
@@ -445,10 +458,53 @@ mod tests {
                 done: 12,
                 total: 109,
             }))),
+            health: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         };
         assert_eq!(
             streamer_detail_text(Some(&live)),
             Some("12/109 tiles filled · ready · -33.94, 151.18".to_string())
+        );
+    }
+
+    #[test]
+    fn test_streamer_detail_text_shows_provider_failover_state() {
+        // bead-1wm: the row must show which provider serves and whether
+        // failover engaged — the whole point of p8y observability.
+        use crate::tiles::provider::ProviderHealth;
+        use crate::ui::service_state::StreamerLive;
+        let live = StreamerLive {
+            gate_addr: "127.0.0.1:4390".parse().unwrap(),
+            pos: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            latest: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+            health: std::sync::Arc::new(parking_lot::Mutex::new(Some(ProviderHealth {
+                primary_id: "ARC".into(),
+                demoted: true,
+                demote_remaining_secs: Some(372),
+                consecutive_failures: 10,
+                rate_limit_hits: 0,
+            }))),
+        };
+        assert_eq!(
+            streamer_detail_text(Some(&live)),
+            Some("failover — ARC demoted, retry in 7m · waiting for position".to_string())
+        );
+
+        // Healthy primary: plain label, no demote text.
+        let live2 = StreamerLive {
+            gate_addr: "127.0.0.1:4390".parse().unwrap(),
+            pos: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            latest: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+            health: std::sync::Arc::new(parking_lot::Mutex::new(Some(ProviderHealth {
+                primary_id: "BI".into(),
+                demoted: false,
+                demote_remaining_secs: None,
+                consecutive_failures: 0,
+                rate_limit_hits: 0,
+            }))),
+        };
+        assert_eq!(
+            streamer_detail_text(Some(&live2)),
+            Some("BI (primary) · waiting for position".to_string())
         );
     }
 
@@ -461,6 +517,7 @@ mod tests {
             gate_addr: "127.0.0.1:4390".parse().unwrap(),
             pos: std::sync::Arc::new(std::sync::Mutex::new(None)),
             latest: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+            health: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         };
         assert_eq!(
             streamer_detail_text(Some(&live)),

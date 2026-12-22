@@ -1,5 +1,5 @@
 use crate::tiles::chunk::{Chunk, ChunkError, ChunkState};
-use crate::tiles::provider::{ProviderFactory, TileProvider};
+use crate::tiles::provider::{ProviderFactory, ProviderHealth, TileProvider};
 use crate::tiles::rate_limiter::RateLimiter;
 use lru::LruCache;
 use std::num::NonZero;
@@ -132,6 +132,12 @@ impl TileFetcher {
     /// Get the default provider ID for this fetcher.
     pub fn default_provider_id(&self) -> &str {
         &self.default_provider_id
+    }
+
+    /// Health snapshot of the wrapped provider when it has failover
+    /// (bead-1wm); None for plain providers.
+    pub fn provider_health(&self) -> Option<ProviderHealth> {
+        self.default_provider.provider_health()
     }
 
     /// Get or create a chunk, returning its current data if cached.
@@ -449,5 +455,15 @@ mod tests {
 
         let result = fetcher.get_chunk_data(0, 0, "BI", 16).await;
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_with_cache_size_exposes_provider_health() {
+        // bead-1wm: GUI failover observability reads the fetcher's wrapped
+        // provider — with_cache_size always wraps in failover (bead-p8y).
+        let fetcher = TileFetcher::with_cache_size(64, "ARC");
+        let h = fetcher.provider_health().expect("failover-wrapped");
+        assert_eq!(h.primary_id, "ARC");
+        assert!(!h.demoted);
     }
 }

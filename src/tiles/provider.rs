@@ -146,6 +146,12 @@ pub trait TileProvider: Send + Sync {
 
     /// Get the name of this provider for logging
     fn name(&self) -> &str;
+
+    /// Health snapshot for UI display; None for providers without failover
+    /// (bead-1wm). Overridden by [`FailoverProvider`].
+    fn provider_health(&self) -> Option<ProviderHealth> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Error)]
@@ -364,6 +370,7 @@ impl ProviderFactory {
             .filter_map(|id| Self::create(id))
             .collect();
         Some(Arc::new(FailoverProvider::new(
+            name.to_string(),
             primary,
             chain,
             FailoverBudget::default(),
@@ -730,6 +737,22 @@ impl Default for FailoverBudget {
     }
 }
 
+/// Snapshot of failover state for UI display (bead-1wm). Read by the GUI
+/// dashboard through the streamer gate protocol; cheap to clone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderHealth {
+    /// Configured primary provider id (e.g. "ARC").
+    pub primary_id: String,
+    /// True while the primary is demoted (tiles served from the chain).
+    pub demoted: bool,
+    /// Seconds until the demote window expires; None when not demoted.
+    pub demote_remaining_secs: Option<u64>,
+    /// Consecutive non-coverage failures counted against the budget.
+    pub consecutive_failures: u32,
+    /// Rate-limit (429) hits counted against the budget.
+    pub rate_limit_hits: u32,
+}
+
 /// Backup chain for a primary provider id. Skips the primary itself and never
 /// includes GO2 (Google ToS forbids bulk tile download). Esri (ARC) is the
 /// evidence-backed global safety net; Bing (BI) leads when the primary is not
@@ -819,6 +842,7 @@ impl SourceHealth {
 /// `NotFound` (coverage gap) routes to the chain for that tile without
 /// demoting the primary. Transparent on the happy path (primary serves).
 pub struct FailoverProvider {
+    primary_id: String,
     primary: Arc<dyn TileProvider>,
     chain: Vec<Arc<dyn TileProvider>>,
     budget: FailoverBudget,
@@ -828,17 +852,38 @@ pub struct FailoverProvider {
 
 impl FailoverProvider {
     pub fn new(
+        primary_id: String,
         primary: Arc<dyn TileProvider>,
         chain: Vec<Arc<dyn TileProvider>>,
         budget: FailoverBudget,
     ) -> Self {
         let name = format!("{}+failover", primary.name());
         Self {
+            primary_id,
             primary,
             chain,
             budget,
             health: std::sync::Mutex::new(SourceHealth::new()),
             name,
+        }
+    }
+
+    /// Snapshot of current failover state for UI display (bead-1wm).
+    /// Counters reset when the demote window expires on the next fetch or on
+    /// the next primary success, so a snapshot may show stale counters until
+    /// the next fetch touches the provider.
+    pub fn health(&self) -> ProviderHealth {
+        let now = std::time::Instant::now();
+        let h = self.health.lock().unwrap();
+        let remaining = h
+            .demoted_until
+            .map(|t| t.saturating_duration_since(now).as_secs());
+        ProviderHealth {
+            primary_id: self.primary_id.clone(),
+            demoted: remaining.is_some_and(|s| s > 0),
+            demote_remaining_secs: remaining,
+            consecutive_failures: h.consecutive_failures,
+            rate_limit_hits: h.rate_limit_hits,
         }
     }
 
@@ -921,6 +966,10 @@ impl TileProvider for FailoverProvider {
 
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn provider_health(&self) -> Option<ProviderHealth> {
+        Some(self.health())
     }
 }
 
@@ -1325,11 +1374,53 @@ mod failover_tests {
         }
     }
 
+    /// bead-1wm: dashboard observability reads this snapshot — it must
+    /// reflect the demote window and the error-budget counters.
+    #[tokio::test]
+    async fn test_failover_health_reflects_demote_state() {
+        let primary = Arc::new(ScriptedProvider::new(vec![Scripted::Fail]));
+        let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
+        let fp = FailoverProvider::new("ARC".into(), primary, vec![backup], tiny_budget());
+
+        // Fresh: primary healthy, counters zero.
+        let h = fp.health();
+        assert_eq!(h.primary_id, "ARC");
+        assert!(!h.demoted);
+        assert_eq!(h.demote_remaining_secs, None);
+        assert_eq!(h.consecutive_failures, 0);
+        assert_eq!(h.rate_limit_hits, 0);
+
+        // Under-budget failure: counter climbs, still not demoted.
+        assert!(fp.fetch(1, 2, 10).await.is_err());
+        assert_eq!(fp.health().consecutive_failures, 1);
+        assert!(!fp.health().demoted);
+
+        // Budget exhausted: demoted with a live window (served from chain).
+        assert!(fp.fetch(1, 2, 10).await.is_ok());
+        let h = fp.health();
+        assert!(h.demoted);
+        let remaining = h.demote_remaining_secs.expect("demoted");
+        assert!((1..=10).contains(&remaining));
+
+        // NotFound is a coverage gap, not a failure: a fresh provider stays healthy.
+        let primary2 = Arc::new(ScriptedProvider::new(vec![Scripted::NotFound]));
+        let fp2 = FailoverProvider::new("BI".into(), primary2, vec![], tiny_budget());
+        let _ = fp2.fetch(1, 2, 10).await; // empty chain -> error, but no demote
+        let h = fp2.health();
+        assert!(!h.demoted);
+        assert_eq!(h.consecutive_failures, 0);
+    }
+
     #[tokio::test]
     async fn test_failover_healthy_primary_serves() {
         let primary = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
         let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
-        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        let fp = FailoverProvider::new(
+            "ARC".into(),
+            primary.clone(),
+            vec![backup.clone()],
+            tiny_budget(),
+        );
         let data = fp.fetch(1, 2, 10).await.unwrap();
         assert_eq!(data, MINIMAL_JPEG.to_vec());
         assert_eq!(primary.calls(), 1);
@@ -1340,7 +1431,12 @@ mod failover_tests {
     async fn test_failover_demotes_after_consecutive_failures() {
         let primary = Arc::new(ScriptedProvider::new(vec![Scripted::Fail]));
         let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
-        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        let fp = FailoverProvider::new(
+            "ARC".into(),
+            primary.clone(),
+            vec![backup.clone()],
+            tiny_budget(),
+        );
         // Under budget: error surfaces (per-tile fallback handles it).
         assert!(fp.fetch(1, 2, 10).await.is_err());
         // Budget exceeded: demote + route to backup.
@@ -1361,7 +1457,12 @@ mod failover_tests {
     async fn test_failover_demotes_after_rate_limits() {
         let primary = Arc::new(ScriptedProvider::new(vec![Scripted::RateLimited]));
         let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
-        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        let fp = FailoverProvider::new(
+            "BI".into(),
+            primary.clone(),
+            vec![backup.clone()],
+            tiny_budget(),
+        );
         assert!(fp.fetch(1, 2, 10).await.is_err()); // 429 #1
         let data = fp.fetch(1, 2, 10).await.unwrap(); // 429 #2 -> demote -> backup
         assert_eq!(data, MINIMAL_JPEG.to_vec());
@@ -1376,7 +1477,12 @@ mod failover_tests {
             Scripted::Ok,
         ]));
         let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
-        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        let fp = FailoverProvider::new(
+            "ARC".into(),
+            primary.clone(),
+            vec![backup.clone()],
+            tiny_budget(),
+        );
         let data = fp.fetch(1, 2, 10).await.unwrap();
         assert_eq!(data, MINIMAL_JPEG.to_vec());
         assert_eq!(backup.calls(), 1);
@@ -1397,7 +1503,12 @@ mod failover_tests {
             Scripted::Ok,
         ]));
         let backup = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
-        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        let fp = FailoverProvider::new(
+            "ARC".into(),
+            primary.clone(),
+            vec![backup.clone()],
+            tiny_budget(),
+        );
         assert!(fp.fetch(1, 2, 10).await.is_err()); // fail #1, under budget
         let d = fp.fetch(1, 2, 10).await.unwrap(); // fail #2 -> demote -> backup
         assert_eq!(d, MINIMAL_JPEG.to_vec());
@@ -1424,7 +1535,12 @@ mod failover_tests {
     async fn test_failover_all_fail_returns_err() {
         let primary = Arc::new(ScriptedProvider::new(vec![Scripted::Fail]));
         let backup = Arc::new(ScriptedProvider::new(vec![Scripted::RateLimited]));
-        let fp = FailoverProvider::new(primary.clone(), vec![backup.clone()], tiny_budget());
+        let fp = FailoverProvider::new(
+            "BI".into(),
+            primary.clone(),
+            vec![backup.clone()],
+            tiny_budget(),
+        );
         assert!(fp.fetch(1, 2, 10).await.is_err()); // primary fail #1
         // fail #2 -> demote -> chain also fails -> error propagates.
         assert!(fp.fetch(1, 2, 10).await.is_err());
@@ -1434,7 +1550,7 @@ mod failover_tests {
     #[test]
     fn test_failover_name() {
         let primary = Arc::new(ScriptedProvider::new(vec![Scripted::Ok]));
-        let fp = FailoverProvider::new(primary, vec![], tiny_budget());
+        let fp = FailoverProvider::new("GO2".into(), primary, vec![], tiny_budget());
         assert!(fp.name().contains("Scripted"));
         assert!(fp.name().contains("failover"));
     }

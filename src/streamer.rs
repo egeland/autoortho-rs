@@ -6,8 +6,10 @@
 //! answers the gate plugin's readiness queries over UDP.
 //!
 //! Protocol (mirrors `tools/xplane-plugin/src/gate.rs`): query `AOQ1\n`,
-//! reply `AOR1 <ready:0|1> <done> <total>\n`. Any other datagram is ignored
-//! (the plugin treats garbage as silence and fails safe).
+//! reply `AOR1 <ready:0|1> <done> <total>\n`. A second query `AOQ2\n`
+//! (bead-1wm) replies `AOR2 <primary_id> <demoted:0|1> <remaining_secs|->
+//! <consec_fails> <rate_hits>\n` with provider failover health. Any other
+//! datagram is ignored (the plugin treats garbage as silence and fails safe).
 //!
 //! Readiness: every pack tile within `ready_km` of the aircraft position is
 //! materialized. Until the tracker reports a valid position, a primary area
@@ -24,6 +26,7 @@ use tracing::{debug, info, warn};
 use crate::scenery::materialize::{
     MaterializeError, PackTile, TileSource, materialize_path, production_source, tile_overlaps_box,
 };
+use crate::tiles::provider::ProviderHealth;
 use crate::tiles::tile_resolution::TileResolution;
 use crate::xplane::dataref::DatarefTracker;
 use crate::xplane::simbrief::{FlightPlan, fetch_flight_plan};
@@ -31,6 +34,10 @@ use crate::xplane::traits::FlightDataTracker;
 
 /// Gate query packet, byte-identical to tools/xplane-plugin gate.rs QUERY_PACKET.
 pub const GATE_QUERY_PACKET: &[u8; 5] = b"AOQ1\n";
+
+/// Gate health query packet (bead-1wm): asks the daemon for provider
+/// failover health. Additive to AOQ1 — the gate plugin never sends it.
+pub const GATE_HEALTH_QUERY_PACKET: &[u8; 5] = b"AOQ2\n";
 
 /// Geographic box: (south, west, north, east) in degrees.
 pub type LatLonBox = (f64, f64, f64, f64);
@@ -319,6 +326,58 @@ pub fn encode_reply(status: GateStatus) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Parse a gate health reply (`AOR2 <primary_id> <demoted:0|1>
+/// <remaining_secs|-> <consec_fails> <rate_hits>`); None for anything else.
+/// Client-side counterpart of `encode_health_reply`, used by the GUI status
+/// poller (bead-1wm).
+pub fn parse_health_reply(bytes: &[u8]) -> Option<ProviderHealth> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let mut parts = text.split_ascii_whitespace();
+    if parts.next()? != "AOR2" {
+        return None;
+    }
+    let primary_id = parts.next()?.to_string();
+    let demoted = match parts.next()? {
+        "1" => true,
+        "0" => false,
+        _ => return None,
+    };
+    let demote_remaining_secs = match parts.next()? {
+        "-" => None,
+        s => Some(s.parse().ok()?),
+    };
+    let consecutive_failures = parts.next()?.parse().ok()?;
+    let rate_limit_hits = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(ProviderHealth {
+        primary_id,
+        demoted,
+        demote_remaining_secs,
+        consecutive_failures,
+        rate_limit_hits,
+    })
+}
+
+/// Gate health reply line: `AOR2 <primary_id> <demoted:0|1>
+/// <remaining_secs|-> <consec_fails> <rate_hits>` (bead-1wm).
+pub fn encode_health_reply(health: &ProviderHealth) -> Vec<u8> {
+    format!(
+        "AOR2 {} {} {} {} {}\n",
+        health.primary_id,
+        if health.demoted { 1 } else { 0 },
+        health
+            .demote_remaining_secs
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        health.consecutive_failures,
+        health.rate_limit_hits
+    )
+    .into_bytes()
+}
+
 /// Position datagram from the gate plugin: `AOPOS <lat> <lon> <gs> <track>\n`
 /// (mirrors tools/xplane-plugin gate.rs encode_position). Returns the packet
 /// or None for anything malformed.
@@ -439,15 +498,17 @@ pub fn ring_km(zoom: u32, level_px: u32) -> f64 {
 /// Serve gate readiness queries until `shutdown` fires. Non-query datagrams
 /// (AOPOS position reports) go to `on_other`. Ignores garbage.
 /// datagram that is not exactly the query packet.
-pub async fn serve_queries<F, G>(
+pub async fn serve_queries<F, G, H>(
     socket: Arc<UdpSocket>,
     status: F,
     mut on_other: G,
+    health: H,
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> std::io::Result<()>
 where
     F: Fn() -> GateStatus,
     G: FnMut(&[u8]),
+    H: Fn() -> Option<ProviderHealth>,
 {
     let mut buf = [0u8; 64];
     let mut shutdown = shutdown;
@@ -465,6 +526,17 @@ where
                         continue;
                     }
                 };
+                if &buf[..n] == GATE_HEALTH_QUERY_PACKET {
+                    // Additive health query (bead-1wm): silence when the
+                    // provider has no failover state to report.
+                    if let Some(h) = health() {
+                        let reply = encode_health_reply(&h);
+                        if let Err(e) = socket.send_to(&reply, peer).await {
+                            warn!("gate health reply to {peer} failed: {e}");
+                        }
+                    }
+                    continue;
+                }
                 if &buf[..n] != GATE_QUERY_PACKET {
                     on_other(&buf[..n]);
                     continue;
@@ -747,6 +819,7 @@ pub async fn start_service(
     let status_pos2 = pos_store.clone();
     let status_tracker = tracker.clone();
     let status_plan = plan.clone();
+    let source_health = source.clone();
     let server = tokio::spawn(serve_queries(
         socket,
         move || {
@@ -789,6 +862,7 @@ pub async fn start_service(
                 }
             }
         },
+        move || source_health.provider_health(),
         shutdown.clone(),
     ));
 
@@ -1051,6 +1125,7 @@ mod tests {
                 total: 4,
             },
             |_| {},
+            || None,
             shutdown_rx,
         ));
 
@@ -1127,6 +1202,7 @@ mod tests {
                     *store2.lock().unwrap() = Some(pos);
                 }
             },
+            || None,
             shutdown_rx,
         ));
 
@@ -1445,6 +1521,60 @@ mod tests {
             .await
             .expect("service did not shut down");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Health wire (bead-1wm): AOQ2 -> AOR2 roundtrip + parser strictness,
+    /// and AOQ1 keeps working alongside.
+    #[tokio::test]
+    async fn gate_health_query_roundtrips_and_parses() {
+        let h = ProviderHealth {
+            primary_id: "ARC".into(),
+            demoted: true,
+            demote_remaining_secs: Some(372),
+            consecutive_failures: 10,
+            rate_limit_hits: 0,
+        };
+        let line = encode_health_reply(&h);
+        assert_eq!(&line, b"AOR2 ARC 1 372 10 0\n");
+        assert_eq!(parse_health_reply(&line), Some(h.clone()));
+        assert_eq!(parse_health_reply(b"AOR1 1 0 0\n"), None);
+        assert_eq!(parse_health_reply(b"AOR2 ARC x 5 1 0\n"), None);
+        assert_eq!(parse_health_reply(b"AOR2 ARC 1 5 1 0 extra\n"), None);
+
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let addr = socket.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let server = tokio::spawn(serve_queries(
+            socket,
+            || GateStatus {
+                ready: false,
+                done: 0,
+                total: 0,
+            },
+            |_| {},
+            move || Some(h.clone()),
+            shutdown_rx,
+        ));
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.connect(addr).await.unwrap();
+        client.send(GATE_HEALTH_QUERY_PACKET).await.unwrap();
+        let mut buf = [0u8; 64];
+        let n = tokio::time::timeout(tokio::time::Duration::from_secs(2), client.recv(&mut buf))
+            .await
+            .expect("no health reply")
+            .unwrap();
+        assert_eq!(&buf[..n], b"AOR2 ARC 1 372 10 0\n");
+
+        client.send(GATE_QUERY_PACKET).await.unwrap();
+        let n = tokio::time::timeout(tokio::time::Duration::from_secs(2), client.recv(&mut buf))
+            .await
+            .expect("no gate reply")
+            .unwrap();
+        assert_eq!(&buf[..n], b"AOR1 0 0 0\n");
+
+        shutdown_tx.send(true).unwrap();
+        let _ = server.await;
     }
 
     // --- bead-j95: route-aware path ahead ---
