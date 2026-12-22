@@ -79,6 +79,24 @@ pub fn estimate_route_cost(tiles: u32) -> CostEstimate {
     }
 }
 
+/// Compare an estimate's disk footprint against available space (bead-v76).
+/// Returns `Some(warning)` when the footprint would exceed the free space,
+/// `None` when it fits or free space is unknown (a probe failure must not
+/// block a prefetch). Pure — testable seam.
+pub fn space_warning(disk_gb: f64, available_bytes: Option<u64>) -> Option<String> {
+    let free = available_bytes?;
+    let needed_bytes = disk_gb * 1e9;
+    if needed_bytes > free as f64 {
+        Some(format!(
+            "Estimated {:.1} GB footprint exceeds {:.1} GB of free disk space",
+            disk_gb,
+            free as f64 / 1e9
+        ))
+    } else {
+        None
+    }
+}
+
 /// Route prefetch state.
 #[derive(Debug, Clone)]
 pub struct PrefetchState {
@@ -99,6 +117,9 @@ pub struct PrefetchState {
     /// Cost estimate awaiting confirmation (bead-5pr). Some = show the confirm
     /// dialog before starting; None = no pending confirmation.
     pub pending_estimate: Option<CostEstimate>,
+    /// Disk-space warning for the pending estimate (bead-v76). Some = the
+    /// estimate would exceed free space; shown alongside the confirm dialog.
+    pub pending_estimate_warning: Option<String>,
 }
 
 impl Default for PrefetchState {
@@ -118,6 +139,7 @@ impl PrefetchState {
             waypoint_progress: std::sync::Arc::new(WaypointPrefetchProgress::new()),
             waypoint_status: Vec::new(),
             pending_estimate: None,
+            pending_estimate_warning: None,
         }
     }
 
@@ -351,5 +373,31 @@ mod tests {
     fn test_prefetch_state_pending_estimate_default_none() {
         let state = PrefetchState::new();
         assert!(state.pending_estimate.is_none());
+    }
+
+    #[test]
+    fn test_space_warning_none_when_fits() {
+        // 1 GB needed, 2 GB free -> fits, no warning.
+        assert!(space_warning(1.0, Some(2_000_000_000)).is_none());
+    }
+
+    #[test]
+    fn test_space_warning_when_exceeds() {
+        // 3 GB needed, 2 GB free -> warning mentioning GB.
+        let w = space_warning(3.0, Some(2_000_000_000));
+        assert!(w.is_some(), "must warn when footprint exceeds free space");
+        assert!(w.unwrap().contains("GB"));
+    }
+
+    #[test]
+    fn test_space_warning_none_when_space_unknown() {
+        // Unknown free space -> no warning (a probe failure must not block).
+        assert!(space_warning(100.0, None).is_none());
+    }
+
+    #[test]
+    fn test_prefetch_state_pending_estimate_warning_default_none() {
+        let state = PrefetchState::new();
+        assert!(state.pending_estimate_warning.is_none());
     }
 }

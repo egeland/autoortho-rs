@@ -38,6 +38,10 @@ Desktop GUI using iced (elm-inspired MVU): setup wizard, settings, dashboard, de
 - `SAVED_WINDOW_GEOM` — Window geometry persistence
 - `NERD_FONT` — Embedded FiraCode Nerd Font
 - Screens return `Element<'_, Message>` from `view()`
+- `pending_confirm: Option<DestructiveAction>` — destructive ops (UninstallRegion,
+  CleanRegionDownloads, ClearDdsCache) are staged here instead of running
+  immediately; the global confirm dialog in `view()` renders when `Some`,
+  `ConfirmDestructive` executes, `CancelDestructive` dismisses (bead-v76)
 
 ## Work Guidance
 

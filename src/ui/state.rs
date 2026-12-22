@@ -102,6 +102,39 @@ pub use super::scenery_state::{
 };
 pub use super::service_state::ServiceStatus;
 
+/// A destructive user action staged for confirmation before it runs
+/// (bead-v76). The UI sets `AppState::pending_confirm` instead of executing
+/// immediately; the confirm dialog's Confirm runs it, Cancel dismisses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DestructiveAction {
+    /// Delete an installed scenery region's files.
+    UninstallRegion(String),
+    /// Delete a region's downloaded (not-yet-installed) files.
+    CleanRegionDownloads(String),
+    /// Delete the whole DDS tile cache.
+    ClearDdsCache,
+}
+
+impl DestructiveAction {
+    /// (title, detail) text shown in the confirm dialog.
+    pub fn prompt(&self) -> (String, String) {
+        match self {
+            Self::UninstallRegion(id) => (
+                format!("Uninstall region {}?", id),
+                "This permanently deletes the installed region files from disk.".to_string(),
+            ),
+            Self::CleanRegionDownloads(id) => (
+                format!("Clean downloads for {}?", id),
+                "This permanently deletes all downloaded files for this region.".to_string(),
+            ),
+            Self::ClearDdsCache => (
+                "Clear DDS cache?".to_string(),
+                "This permanently deletes all cached DDS tiles from disk.".to_string(),
+            ),
+        }
+    }
+}
+
 /// Application state management (elm-inspired)
 #[derive(Clone)]
 pub struct AppState {
@@ -136,6 +169,9 @@ pub struct AppState {
 
     // Tile progress (shared with TileGenerator)
     pub tile_progress: Arc<TileProgress>,
+
+    // Destructive action awaiting confirmation (bead-v76)
+    pub pending_confirm: Option<DestructiveAction>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -153,6 +189,7 @@ impl std::fmt::Debug for AppState {
             .field("simbrief", &self.simbrief)
             .field("prefetch", &self.prefetch)
             .field("tile_progress", &self.tile_progress)
+            .field("pending_confirm", &self.pending_confirm)
             .finish()
     }
 }
@@ -201,6 +238,7 @@ impl AppState {
             dev_test: crate::ui::dev_test_state::DevTestState::new(),
             prefetch: crate::ui::prefetch_state::PrefetchState::new(),
             tile_progress: Arc::new(TileProgress::new()),
+            pending_confirm: None,
         }
     }
 

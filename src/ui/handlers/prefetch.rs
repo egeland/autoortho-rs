@@ -17,8 +17,12 @@ pub fn handle_prefetch_route(app: &mut AutoOrthoApp) -> Task<Message> {
     // require confirmation before committing to the prefetch.
     if !app.state.config.flight.prefetch_auto_start {
         let tiles = crate::ui::generate_route_tiles(&flight_plan, &app.state.config).len() as u32;
-        app.state.prefetch.pending_estimate =
-            Some(crate::ui::prefetch_state::estimate_route_cost(tiles));
+        let est = crate::ui::prefetch_state::estimate_route_cost(tiles);
+        // bead-v76: proactive disk-space check against the cache/pack volume.
+        let free = crate::ui::helpers::available_space(&app.state.config.cache_dir);
+        app.state.prefetch.pending_estimate_warning =
+            crate::ui::prefetch_state::space_warning(est.disk_gb, free);
+        app.state.prefetch.pending_estimate = Some(est);
         return Task::none();
     }
 
@@ -68,6 +72,7 @@ fn start_prefetch(
 /// Confirm the pending cost estimate and start the prefetch (bead-5pr).
 pub fn handle_confirm_prefetch_start(app: &mut AutoOrthoApp) -> Task<Message> {
     app.state.prefetch.pending_estimate = None;
+    app.state.prefetch.pending_estimate_warning = None;
     match app.state.simbrief.flight_plan.clone() {
         Some(flight_plan) => start_prefetch(app, flight_plan),
         None => {
@@ -80,6 +85,7 @@ pub fn handle_confirm_prefetch_start(app: &mut AutoOrthoApp) -> Task<Message> {
 /// Dismiss the pending cost estimate without starting (bead-5pr).
 pub fn handle_cancel_prefetch_start(app: &mut AutoOrthoApp) {
     app.state.prefetch.pending_estimate = None;
+    app.state.prefetch.pending_estimate_warning = None;
 }
 
 pub fn handle_stop_prefetch(app: &mut AutoOrthoApp) {

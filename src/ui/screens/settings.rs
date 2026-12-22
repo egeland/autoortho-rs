@@ -58,7 +58,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 Message::SetXPlanePath,
                 Message::BrowseXPlanePath
             ),
-            container(text("Root X-Plane installation folder. Custom Scenery, mount point, and scenery install paths are derived from this.").size(12))
+            container(text("Root X-Plane installation folder. Custom Scenery and scenery install paths are derived from this.").size(12))
                 .padding(8)
                 .style(container::rounded_box),
             tooltip::Position::Bottom,

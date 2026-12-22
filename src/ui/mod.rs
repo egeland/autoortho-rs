@@ -199,6 +199,9 @@ pub enum Message {
     PrefetchRoute,
     ConfirmPrefetchStart,
     CancelPrefetchStart,
+    // Destructive-op confirmation (bead-v76)
+    ConfirmDestructive,
+    CancelDestructive,
     StopPrefetch,
     PrefetchProgress(u32, u32), // (completed, total)
     PrefetchComplete(String),
@@ -332,7 +335,8 @@ impl AutoOrthoApp {
                 handlers::set_rate_limit(&mut self.state, rate);
             }
             Message::ClearDdsCache => {
-                handlers::handle_clear_dds_cache(self);
+                // bead-v76: stage for confirmation instead of deleting immediately
+                self.state.pending_confirm = Some(state::DestructiveAction::ClearDdsCache);
             }
             Message::SetSimbriefUserId(id) => {
                 handlers::set_simbrief_user_id(&mut self.state, id);
@@ -372,6 +376,25 @@ impl AutoOrthoApp {
                 return handlers::handle_confirm_prefetch_start(self);
             }
             Message::CancelPrefetchStart => handlers::handle_cancel_prefetch_start(self),
+            Message::ConfirmDestructive => {
+                // bead-v76: run the staged destructive action, then clear it.
+                let action = self.state.pending_confirm.take();
+                match action {
+                    Some(state::DestructiveAction::UninstallRegion(id)) => {
+                        handlers::handle_uninstall_region(self, id)
+                    }
+                    Some(state::DestructiveAction::CleanRegionDownloads(id)) => {
+                        handlers::handle_clean_region_downloads(self, id)
+                    }
+                    Some(state::DestructiveAction::ClearDdsCache) => {
+                        handlers::handle_clear_dds_cache(self)
+                    }
+                    None => {}
+                }
+            }
+            Message::CancelDestructive => {
+                self.state.pending_confirm = None;
+            }
             Message::StopPrefetch => handlers::handle_stop_prefetch(self),
             Message::PrefetchProgress(completed, total) => {
                 handlers::handle_prefetch_progress(self, completed, total)
@@ -425,10 +448,14 @@ impl AutoOrthoApp {
             }
             Message::CancelDownload(region_id) => handlers::handle_cancel_download(self, region_id),
             Message::CleanRegionDownloads(region_id) => {
-                handlers::handle_clean_region_downloads(self, region_id)
+                // bead-v76: stage for confirmation
+                self.state.pending_confirm =
+                    Some(state::DestructiveAction::CleanRegionDownloads(region_id));
             }
             Message::UninstallRegion(region_id) => {
-                handlers::handle_uninstall_region(self, region_id)
+                // bead-v76: stage for confirmation
+                self.state.pending_confirm =
+                    Some(state::DestructiveAction::UninstallRegion(region_id));
             }
             Message::CoverPack(region_id) => {
                 return handlers::handle_cover_pack(self, region_id);
@@ -555,6 +582,34 @@ impl AutoOrthoApp {
         }
 
         Subscription::batch(subs)
+    }
+
+    /// Confirm dialog for a staged destructive action (bead-v76). Rendered
+    /// globally (above the screen) whenever `pending_confirm` is set.
+    fn destructive_confirm_dialog(action: &state::DestructiveAction) -> Element<'_, Message> {
+        use iced::widget::{button, column, container, row, text};
+        let (title, detail) = action.prompt();
+        container(
+            column![
+                text(title).size(15),
+                text(detail).size(13),
+                row![
+                    button(text("Confirm").size(14))
+                        .padding([6, 16])
+                        .style(button::danger)
+                        .on_press(Message::ConfirmDestructive),
+                    button(text("Cancel").size(14))
+                        .padding([6, 16])
+                        .style(button::secondary)
+                        .on_press(Message::CancelDestructive),
+                ]
+                .spacing(8),
+            ]
+            .spacing(6),
+        )
+        .padding(12)
+        .style(container::rounded_box)
+        .into()
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -704,15 +759,17 @@ impl AutoOrthoApp {
             .padding([6, 16])
             .width(Length::Fill);
 
-        // --- Layout: tab bar + screen + status bar ---
-        column![
-            tab_bar,
-            rule::horizontal(1),
-            container(screen).height(Length::Fill),
-            rule::horizontal(1),
-            status_bar,
-        ]
-        .into()
+        // --- Layout: tab bar + [confirm dialog] + screen + status bar ---
+        let mut layout = column![tab_bar, rule::horizontal(1)];
+        if let Some(ref action) = self.state.pending_confirm {
+            layout = layout.push(Self::destructive_confirm_dialog(action));
+        }
+        layout
+            .push(rule::horizontal(1))
+            .push(container(screen).height(Length::Fill))
+            .push(rule::horizontal(1))
+            .push(status_bar)
+            .into()
     }
 }
 
@@ -1501,6 +1558,68 @@ mod tests {
             Some(crate::ui::prefetch_state::estimate_route_cost(5));
         let _ = app.update(Message::CancelPrefetchStart);
         assert!(app.state.prefetch.pending_estimate.is_none());
+    }
+
+    // --- bead-v76: destructive-op confirmation flow ---
+
+    #[test]
+    fn test_uninstall_region_stages_confirm() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        let _ = app.update(Message::UninstallRegion("na".to_string()));
+        assert_eq!(
+            app.state.pending_confirm,
+            Some(crate::ui::state::DestructiveAction::UninstallRegion(
+                "na".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn test_clear_dds_cache_stages_confirm() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        let _ = app.update(Message::ClearDdsCache);
+        assert_eq!(
+            app.state.pending_confirm,
+            Some(crate::ui::state::DestructiveAction::ClearDdsCache)
+        );
+    }
+
+    #[test]
+    fn test_clean_region_downloads_stages_confirm() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        let _ = app.update(Message::CleanRegionDownloads("na".to_string()));
+        assert_eq!(
+            app.state.pending_confirm,
+            Some(crate::ui::state::DestructiveAction::CleanRegionDownloads(
+                "na".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn test_cancel_destructive_clears_confirm() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state.pending_confirm = Some(crate::ui::state::DestructiveAction::ClearDdsCache);
+        let _ = app.update(Message::CancelDestructive);
+        assert!(app.state.pending_confirm.is_none());
+    }
+
+    #[test]
+    fn test_confirm_destructive_runs_and_clears() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        // Point the cache at a nonexistent dir so the clear is a safe no-op.
+        app.state.config.cache_dir = "/tmp/ao-v76-nonexistent-cache".to_string();
+        app.state.pending_confirm = Some(crate::ui::state::DestructiveAction::ClearDdsCache);
+        let _ = app.update(Message::ConfirmDestructive);
+        assert!(
+            app.state.pending_confirm.is_none(),
+            "confirm must clear the staged action"
+        );
     }
 
     #[test]

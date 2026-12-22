@@ -5,15 +5,28 @@ use iced::widget::{button, column, container, row, rule, space, text};
 use iced::{Element, Fill, Length};
 
 /// bead-5pr: cost-estimate confirm dialog shown before a route prefetch starts.
-fn prefetch_confirm_dialog(est: &crate::ui::prefetch_state::CostEstimate) -> Element<'_, Message> {
+fn prefetch_confirm_dialog(
+    est: &crate::ui::prefetch_state::CostEstimate,
+    warning: Option<String>,
+) -> Element<'_, Message> {
     let eta_min = (est.eta_seconds / 60.0).ceil() as u32;
+    let mut col = column![
+        text("Prefetch route — confirm cost estimate").size(15),
+        text(format!("Tiles: {}", est.tiles)).size(13),
+        text(format!("Download: {:.2} GB", est.download_gb)).size(13),
+        text(format!("Disk footprint: {:.2} GB", est.disk_gb)).size(13),
+        text(format!("Estimated time: ~{} min", eta_min)).size(13),
+    ];
+    // bead-v76: surface a disk-space warning when the estimate would not fit.
+    if let Some(w) = warning {
+        col = col.push(
+            text(w)
+                .size(13)
+                .color(iced::Color::from_rgb(0.85, 0.5, 0.1)),
+        );
+    }
     container(
-        column![
-            text("Prefetch route — confirm cost estimate").size(15),
-            text(format!("Tiles: {}", est.tiles)).size(13),
-            text(format!("Download: {:.2} GB", est.download_gb)).size(13),
-            text(format!("Disk footprint: {:.2} GB", est.disk_gb)).size(13),
-            text(format!("Estimated time: ~{} min", eta_min)).size(13),
+        col.push(
             row![
                 button(text("Confirm").size(14))
                     .padding([6, 16])
@@ -25,7 +38,7 @@ fn prefetch_confirm_dialog(est: &crate::ui::prefetch_state::CostEstimate) -> Ele
                     .on_press(Message::CancelPrefetchStart),
             ]
             .spacing(8),
-        ]
+        )
         .spacing(6),
     )
     .padding(12)
@@ -166,8 +179,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             section = section.push(btn_row);
 
             // bead-5pr: cost-estimate confirm dialog before starting prefetch.
+            // bead-v76: also surface a disk-space warning when present.
             if let Some(est) = state.prefetch.pending_estimate.as_ref() {
-                section = section.push(prefetch_confirm_dialog(est));
+                section = section.push(prefetch_confirm_dialog(
+                    est,
+                    state.prefetch.pending_estimate_warning.clone(),
+                ));
             }
 
             // Prefetch progress / status
