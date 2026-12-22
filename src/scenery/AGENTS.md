@@ -16,8 +16,8 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
   phase 2+ of `docs/adr/plugin-real-files-backend.md`): enumerates pack tiles
   from `terrain/*.ter` names, resolves through the production
   `TileResolution` pipeline, writes real DDS atomically into `textures/`.
-  Path contract locked to `tiles::dds_path::DdsPathParser`; must never
-  depend on `crate::fuse` (survives phase-5 deletion). CLI: `autoortho
+  Path contract locked to `tiles::dds_path::DdsPathParser`; DDS bytes validated
+  by `validate_dds`. CLI: `autoortho
   prepare`. Phase-3 streamer service (`autoortho stream`) reuses this module.
 - `packs_ini.rs` — Parse `packs.ini` configuration
 - `paths.rs` — `mount_dir()`, scenery path resolution
@@ -25,7 +25,8 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
 
 ## Local Contracts
 
-- `mount_dir()` is the FUSE mount point for X-Plane
+- `mount_dir()` — legacy `z_autoortho` path under Custom Scenery; kept only for
+  startup migration of pre-real-files installs (see `paths.rs` docs)
 - Packs distributed via GitHub releases from `autoortho-scenery` repo
 - `packs.ini` defines installed pack metadata
 - DSF files define tile coverage; DDS textures generated on-the-fly
@@ -33,7 +34,8 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
 - Ortho (z_) pack entries MUST sit at the END of `scenery_packs.ini` (below
   `*GLOBAL_AIRPORTS*` and landmark/airport packs). An ortho DSF above them
   suppresses airport/landmark rendering for cells it covers (confirmed
-  2026-11-08, bead-2aa). `ensure_pack_entry` appends at the end - preserve
+  2026-11-08, bead-2aa; contract: `docs/adr/scenery-packs-ini-ordering.md`).
+  `ensure_pack_entry` appends at the end - preserve
   that behavior
 - Commenting a pack out in `scenery_packs.ini` does NOT disable it while its
   directory exists: X-Plane drops the comment and re-adds the entry on rescan

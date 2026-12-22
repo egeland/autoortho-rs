@@ -58,7 +58,8 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
   it is probed every 60 s and restored on first success. `NotFound` (coverage
   gap) routes to the chain for that tile without demoting. Production wiring is
   `ProviderFactory::create_failover` (GUI fetcher, `production_source`, route
-  prefetch, CLI/dev tile tests). Evidence: `docs/provider-failover-research.md`
+  prefetch, CLI/dev tile tests). Decision record:
+  `docs/adr/provider-failover-chain.md`; evidence: `docs/provider-failover-research.md`
 - Failover health is observable (bead-1wm): `FailoverProvider::health()` returns
   a `ProviderHealth` snapshot (primary id, demoted + remaining window, budget
   counters); the `TileProvider::provider_health()` trait default is None, so
@@ -66,7 +67,8 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
   only for failover-wrapped providers. The streamer gate serves it as an
   additive query `AOQ2` → `AOR2 <primary_id> <demoted:0|1> <remaining_secs|->
   <consec> <hits>` (AOQ1/AOR1 untouched — the gate plugin parses those
-  strictly); the GUI dashboard Streaming row renders it via the 1 Hz poller.
+  strictly; protocol contract: `docs/adr/gate-wire-protocol.md`); the GUI
+  dashboard Streaming row renders it via the 1 Hz poller.
 - The streamer path-ahead (`route_aware_path`, src/streamer.rs) follows the filed
   SimBrief route when `StreamConfig.simbrief_user_id` is set and the aircraft is
   within ~10 km of it (bends with turns via `FlightPlan::get_prefetch_points`),

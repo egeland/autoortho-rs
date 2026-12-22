@@ -16,7 +16,8 @@ Image processing pipeline: JPEG decode → DDS generation, memory budget managem
 ## Local Contracts
 
 - All DDS output is 4096×4096 BC3 format
-- `calculate_dds_size()` in `fuse/mod.rs` must match `dds_file_size_4096_bc3()`
+- DDS size contract is `dds_file_size_4096_bc3()` in `dds.rs` (4096×4096 BC3
+  + mipmap chain); consumers must match it
 - Cache entries keyed by `(row, col, maptype, zoom)`
 - Budget limits: `dds_memory_cache_mb`, `chunk_memory_cache_mb`
 - `DdsCacheMetadata` v3 JSON sidecar (.ddm); additive fields need `#[serde(default)]`
@@ -26,12 +27,13 @@ Image processing pipeline: JPEG decode → DDS generation, memory budget managem
 
 - Keep `tests.rs` for integration-style pipeline tests
 - Unit tests live in each module file
-- When modifying DDS format, verify against `DdsPathParser` in `fuse/mod.rs`
+- When modifying DDS format, verify against `DdsPathParser` in
+  `src/tiles/dds_path.rs` and `validate_dds` in `src/scenery/materialize.rs`
 
 ## Verification
 
 - `cargo test --lib pipeline` runs all pipeline unit tests
-- DDS output validated in `fuse/mod.rs` tests
+- DDS output validated by `validate_dds` tests in `scenery/materialize.rs`
 
 ## Child DOX Index
 
