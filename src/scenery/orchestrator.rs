@@ -10,7 +10,7 @@ use crate::scenery::discovery;
 use crate::scenery::download;
 use crate::scenery::installer;
 use crate::ui::scenery_state::{InstalledPackInfo, SceneryRegionInfo};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use tokio_util::sync::CancellationToken;
@@ -114,6 +114,25 @@ pub async fn download_and_install_region(
     download_and_install_packages(region_id, &[], download_dir, data_dir, progress).await
 }
 
+/// 1-based zip ordinals paired with each entry's index in `files`, for the
+/// entries that are actual `.zip` archives. The pack counter and the pack
+/// total MUST come from this one filter: the catalog can list non-zip assets
+/// next to the zips (split-volume parts like `y_*_overlays.zip.00`), and
+/// counting `current` from the raw entry index while `total` counted only
+/// zips made the UI show "Extracting pack 15/14" (user report 2026-12-24).
+fn zip_pack_ordinals(files: &[PathBuf]) -> Vec<(usize, u32)> {
+    let mut ordinal = 0u32;
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.to_string_lossy().ends_with(".zip"))
+        .map(|(i, _)| {
+            ordinal += 1;
+            (i, ordinal)
+        })
+        .collect()
+}
+
 /// Download + install a region, optionally restricted to named packages
 /// (e.g. ["z_na_08"]) so the user can install only the area they fly.
 /// An empty slice installs every package in the region.
@@ -185,11 +204,11 @@ pub async fn download_and_install_packages(
         progress.files_done.fetch_add(1, Ordering::Relaxed);
     }
 
-    // Extract ZIP files
-    let total_packs = downloaded_files
-        .iter()
-        .filter(|p| p.to_string_lossy().ends_with(".zip"))
-        .count() as u32;
+    // Extract ZIP files — pack ordinals and total derive from the same
+    // filter (see zip_pack_ordinals), so "current/total" can never overshoot.
+    let pack_ordinals: std::collections::HashMap<usize, u32> =
+        zip_pack_ordinals(&downloaded_files).into_iter().collect();
+    let total_packs = pack_ordinals.len() as u32;
     progress.pack_total.store(total_packs, Ordering::Relaxed);
     progress.extracting.store(true, Ordering::Relaxed);
 
@@ -198,8 +217,7 @@ pub async fn download_and_install_packages(
             return Err("Cancelled".to_string());
         }
 
-        if path.to_string_lossy().ends_with(".zip") {
-            let current_pack = pack_idx as u32 + 1;
+        if let Some(&current_pack) = pack_ordinals.get(&pack_idx) {
             progress.pack_current.store(current_pack, Ordering::Relaxed);
 
             let target = data_path
@@ -373,6 +391,41 @@ mod tests {
         assert!(!p.extracting.load(Ordering::Relaxed));
         assert_eq!(p.pack_current.load(Ordering::Relaxed), 0);
         assert_eq!(p.pack_total.load(Ordering::Relaxed), 0);
+    }
+
+    /// The catalog can list non-zip assets next to the region zips (e.g. the
+    /// `y_*_overlays.zip.00` split part in release 0.0.42). Pack ordinals and
+    /// the pack total must come from the SAME filter — deriving `current` from
+    /// the raw entry index made the UI show "Extracting pack 15/14" when a
+    /// split part sat ahead of the 14 zips (user report, ao-pc 2026-12-24).
+    #[test]
+    fn test_pack_ordinals_never_exceed_total_with_non_zip_entries() {
+        let files: Vec<std::path::PathBuf> = [
+            "y_aus_pac_overlays.zip.00", // split part: not a .zip
+            "z_aus_pac_00.zip",
+            "z_aus_pac_01.zip",
+        ]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+
+        let ordinals = zip_pack_ordinals(&files);
+        assert_eq!(ordinals, vec![(1, 1), (2, 2)]);
+
+        // The invariant the UI relies on: max ordinal == total, so
+        // "current/total" can never read 3/2 (or 15/14).
+        let total = ordinals.len();
+        let max = ordinals.iter().map(|(_, o)| *o).max().unwrap_or(0);
+        assert_eq!(max as usize, total);
+    }
+
+    #[test]
+    fn test_pack_ordinals_all_zips_are_sequential() {
+        let files: Vec<std::path::PathBuf> = ["a.zip", "b.zip", "c.zip"]
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        assert_eq!(zip_pack_ordinals(&files), vec![(0, 1), (1, 2), (2, 3)]);
     }
 
     #[test]
