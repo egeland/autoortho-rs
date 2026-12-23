@@ -141,12 +141,26 @@ extern "C" fn flight_loop(
             let lon_dr = DR_LON.lock().map(|g| *g).unwrap_or(0);
             let gs_dr = DR_GS.lock().map(|g| *g).unwrap_or(0);
             let trk_dr = DR_TRACK.lock().map(|g| *g).unwrap_or(0);
-            if lat_dr != 0 && lon_dr != 0 && gs_dr != 0 && trk_dr != 0 {
+            // Only latitude+longitude are required — those drive prefetch.
+            // groundspeed/track are optional: 0 when their dataref is missing
+            // (the streamer dead-reckons the path ahead). The old all-or-nothing
+            // check silenced the ENTIRE feed when one dataref name was wrong
+            // (bare "track" — bead-oap), so AOPOS never flowed and the streamer
+            // stayed blind.
+            if lat_dr != 0 && lon_dr != 0 {
                 let lat = unsafe { ffi::XPLMGetDatad(lat_dr as *mut c_void) };
                 let lon = unsafe { ffi::XPLMGetDatad(lon_dr as *mut c_void) };
                 if lat != 0.0 && lon != 0.0 {
-                    let gs = unsafe { ffi::XPLMGetDataf(gs_dr as *mut c_void) };
-                    let trk = unsafe { ffi::XPLMGetDataf(trk_dr as *mut c_void) };
+                    let gs = if gs_dr != 0 {
+                        unsafe { ffi::XPLMGetDataf(gs_dr as *mut c_void) }
+                    } else {
+                        0.0
+                    };
+                    let trk = if trk_dr != 0 {
+                        unsafe { ffi::XPLMGetDataf(trk_dr as *mut c_void) }
+                    } else {
+                        0.0
+                    };
                     host.send_position(lat, lon, gs, trk);
                 }
             }
@@ -206,9 +220,13 @@ fn start_gate() {
                     ("sim/flightmodel/position/latitude", &DR_LAT),
                     ("sim/flightmodel/position/longitude", &DR_LON),
                     ("sim/flightmodel/position/groundspeed", &DR_GS),
-                    ("sim/flightmodel/position/track", &DR_TRACK),
+                    // NOT a bare "track": X-Plane has no
+                    // sim/flightmodel/position/track — the real datarefs are
+                    // true_track / mag_track. The wrong name resolved to 0 and
+                    // (with the old all-or-nothing check) killed the whole feed
+                    // (bead-oap).
+                    ("sim/flightmodel/position/true_track", &DR_TRACK),
                 ];
-                let mut all_found = true;
                 for (name, slot) in names {
                     let cname = CString::new(name).ok();
                     let dr = cname
@@ -216,15 +234,18 @@ fn start_gate() {
                         .unwrap_or(0);
                     *slot.lock().unwrap() = dr;
                     if dr == 0 {
-                        all_found = false;
                         log(&format!("position dataref NOT found: {name}"));
                     }
                 }
-                if all_found {
-                    log("position feed armed (SDK datarefs found)");
+                // Arm on latitude+longitude alone — those drive prefetch.
+                // Missing groundspeed/track degrade to 0 (streamer dead-reckons)
+                // instead of silencing the entire position feed.
+                let position_ok = *DR_LAT.lock().unwrap() != 0 && *DR_LON.lock().unwrap() != 0;
+                if position_ok {
+                    log("position feed armed (lat/lon datarefs found)");
                     *POS_REPORTER.lock().unwrap() = Some(gate::PosReporter::new(1000));
                 } else {
-                    log("position feed inactive (missing datarefs)");
+                    log("position feed inactive (latitude/longitude datarefs missing)");
                 }
             }
             Err(e) => log(&format!("gate socket bind FAILED ({e}) — gate inactive")),
