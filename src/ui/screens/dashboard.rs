@@ -148,6 +148,34 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .spacing(8)
     .align_y(iced::Alignment::Center);
 
+    // Disk footprint row (bead-05b): warn-only visibility into the unbounded
+    // scenery side and cache pressure. No eviction — X-Plane reads
+    // materialized files directly, deleting them risks missing textures.
+    let disk_free = crate::ui::helpers::available_space(&state.config.cache_dir);
+    let cache_used = state.dds_cache_size_bytes;
+    let cache_max = state
+        .config
+        .cache
+        .dds_cache_size_mb
+        .saturating_mul(1024 * 1024);
+    let (disk_detail, disk_warn) = disk_row_detail(
+        disk_free,
+        cache_used,
+        cache_max,
+        state.scenery.footprint_bytes,
+    );
+    let disk_color = if disk_warn {
+        iced::Color::from_rgb(0.8, 0.6, 0.0)
+    } else {
+        iced::Color::from_rgb(0.0, 0.6, 0.0)
+    };
+    let disk_row = row![
+        text("Disk:").width(Length::Fixed(160.0)),
+        text(disk_detail).size(13).color(disk_color),
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+
     let status_section = column![
         text("Services").size(18),
         rule::horizontal(1),
@@ -155,6 +183,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         xp_status,
         streamer_row,
         plugin_row,
+        disk_row,
     ]
     .spacing(6);
 
@@ -416,6 +445,37 @@ fn config_row(label: &'static str, value: String) -> Element<'static, Message> {
     .into()
 }
 
+/// Disk footprint row detail (bead-05b): free space, DDS cache usage,
+/// scenery footprint. `warn` = amber (free < 5 GiB or cache > 90% of
+/// budget). Warn-only policy: scenery growth is never auto-evicted —
+/// X-Plane reads materialized files directly.
+pub(crate) fn disk_row_detail(
+    free: Option<u64>,
+    cache_used: u64,
+    cache_max: u64,
+    footprint: Option<u64>,
+) -> (String, bool) {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let gib = |b: u64| format!("{:.1}", b as f64 / GIB);
+    let warn = free.is_some_and(|f| (f as f64) < 5.0 * GIB)
+        || (cache_max > 0 && cache_used * 10 > cache_max * 9);
+    let free_txt = free
+        .map(|f| format!("{} GiB free", gib(f)))
+        .unwrap_or_else(|| "free space unknown".to_string());
+    let footprint_txt = footprint
+        .map(|b| format!("{} GiB", gib(b)))
+        .unwrap_or_else(|| "—".to_string());
+    (
+        format!(
+            "{free_txt} · cache {}/{} GiB · scenery packs {}",
+            gib(cache_used),
+            gib(cache_max),
+            footprint_txt
+        ),
+        warn,
+    )
+}
+
 /// Detail text for the Streaming status row: queue state from the latest
 /// gate snapshot plus the live position feed (bead-wct). None when the
 /// streamer has no live state (stopped or not started).
@@ -460,6 +520,29 @@ mod tests {
     #[test]
     fn test_streamer_detail_text_none_when_not_started() {
         assert_eq!(streamer_detail_text(None), None);
+    }
+
+    /// bead-05b: warn-only disk row — amber on low free space or cache
+    /// pressure, footprint placeholder before first walk.
+    #[test]
+    fn test_disk_row_detail_thresholds() {
+        let gib = 1024u64.pow(3);
+        // Healthy: plenty free, cache under 90%.
+        let (txt, warn) = disk_row_detail(Some(50 * gib), gib, 4 * gib, Some(2 * gib));
+        assert!(!warn);
+        assert!(txt.contains("50.0 GiB free"));
+        assert!(txt.contains("scenery packs 2.0 GiB"));
+
+        // Low free space -> warn.
+        assert!(disk_row_detail(Some(2 * gib), 0, 4 * gib, None).1);
+        // Cache over 90% -> warn (exactly 90% is not over).
+        assert!(disk_row_detail(Some(50 * gib), 91 * gib / 100, gib, None).1);
+        assert!(!disk_row_detail(Some(50 * gib), 9 * gib / 10, gib, None).1);
+        // Unknown free space alone doesn't warn; footprint placeholder shown.
+        let (txt, warn) = disk_row_detail(None, 0, 4 * gib, None);
+        assert!(!warn);
+        assert!(txt.contains("free space unknown"));
+        assert!(txt.contains('—'));
     }
 
     #[test]

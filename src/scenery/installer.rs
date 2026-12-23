@@ -104,6 +104,31 @@ pub fn uninstall_region(region_id: &str, data_dir: &Path) -> Result<(), InstallE
 }
 
 /// List installed scenery packs by scanning for *_info.json files.
+/// Total file size under the scenery data dir (bead-05b): installed packs
+/// + materialized tiles. Read-only walk for the dashboard footprint row.
+///
+/// Missing dir = 0.
+pub fn pack_footprint_bytes(data_dir: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![data_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
 pub fn list_installed_packs(data_dir: &Path) -> Vec<PackInfo> {
     let mut packs = Vec::new();
 
@@ -209,6 +234,37 @@ mod tests {
             ],
             info_ver: "v1".to_string(),
         }
+    }
+
+    /// bead-05b: scenery footprint = total file size under the data dir.
+    #[test]
+    fn test_pack_footprint_bytes_sums_tree() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("z_autoortho");
+        std::fs::create_dir_all(root.join("scenery").join("z_ao_sa").join("textures")).unwrap();
+        std::fs::write(
+            root.join("scenery").join("z_ao_sa").join("a.bin"),
+            vec![0u8; 100],
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("scenery")
+                .join("z_ao_sa")
+                .join("textures")
+                .join("b.bin"),
+            vec![0u8; 250],
+        )
+        .unwrap();
+
+        assert_eq!(pack_footprint_bytes(&root), 350);
+    }
+
+    #[test]
+    fn test_pack_footprint_missing_dir_is_zero() {
+        assert_eq!(
+            pack_footprint_bytes(std::path::Path::new("/nonexistent-ao-05b")),
+            0
+        );
     }
 
     #[test]

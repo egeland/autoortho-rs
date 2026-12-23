@@ -30,6 +30,11 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
   startup migration of pre-real-files installs (see `paths.rs` docs)
 - Packs distributed via GitHub releases from `autoortho-scenery` repo
 - `packs.ini` defines installed pack metadata
+- Disk-growth policy (bead-05b, user decision): **warn-only, never evict**.
+  Materialized tiles are read directly by X-Plane — deleting them mid-flight
+  risks missing-texture alerts. Visibility instead: dashboard Disk row
+  (`installer::pack_footprint_bytes`, 60 s throttle) + pre-download space
+  warning (`download_space_warning`, 2x headroom) + `autoortho doctor` checks.
 - DSF files define tile coverage; DDS textures generated on-the-fly
 - `installer.rs` re-exports `download` and `extract` for backward compatibility
 - Ortho (z_) pack entries MUST sit at the END of `scenery_packs.ini` (below

@@ -524,6 +524,9 @@ impl AutoOrthoApp {
                     self.state.dds_cache_size_bytes = cache.size_bytes();
                 }
 
+                // bead-05b: keep the scenery footprint row fresh (60 s throttle).
+                self.state.scenery.maybe_refresh_footprint();
+
                 // Sync waypoint prefetch progress from shared state
                 if self.state.prefetch.running {
                     self.state.prefetch.waypoint_status =
@@ -1729,6 +1732,25 @@ mod tests {
         assert!(report.find("Disk space").is_some());
         assert!(report.find("DDS cache").is_some());
         assert!(report.find("Streamer gate").is_some());
+    }
+
+    /// bead-bdn: picking a built plugin file installs it into the X-Plane
+    /// Resources dir; the dashboard status flips to installed with no error.
+    #[test]
+    fn test_tick_refreshes_scenery_footprint() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let data = tmp.path().join("scenery").join("z_autoortho");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("pack.bin"), vec![0u8; 42]).unwrap();
+        app.state.config.cache_dir = tmp.path().to_string_lossy().into_owned();
+        app.state.scenery.data_dir = data.to_string_lossy().into_owned();
+        app.state.scenery.footprint_checked = None;
+
+        let _ = app.update(Message::Tick);
+
+        assert_eq!(app.state.scenery.footprint_bytes, Some(42));
     }
 
     /// bead-bdn: picking a built plugin file installs it into the X-Plane

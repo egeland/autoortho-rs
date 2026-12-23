@@ -160,6 +160,10 @@ pub struct SceneryState {
     pub package_filter: Option<(String, String)>,
     /// Region currently getting whole-pack placeholder coverage (button busy).
     pub covering: Option<String>,
+    /// Total size of installed scenery data (bead-05b dashboard row).
+    pub footprint_bytes: Option<u64>,
+    /// When the footprint was last computed (60 s throttle on Tick).
+    pub footprint_checked: Option<std::time::Instant>,
 }
 
 impl Default for SceneryState {
@@ -181,6 +185,8 @@ impl SceneryState {
             downloading: std::collections::HashMap::new(),
             package_filter: None,
             covering: None,
+            footprint_bytes: None,
+            footprint_checked: None,
         }
     }
 
@@ -197,6 +203,20 @@ impl SceneryState {
     /// Set the download directory.
     pub fn set_download_dir(&mut self, dir: String) {
         self.download_dir = dir;
+    }
+
+    /// bead-05b: recompute the scenery footprint at most once per minute.
+    pub fn maybe_refresh_footprint(&mut self) {
+        let stale = match self.footprint_checked {
+            Some(t) => t.elapsed().as_secs() >= 60,
+            None => true,
+        };
+        if stale {
+            self.footprint_bytes = Some(crate::scenery::installer::pack_footprint_bytes(
+                std::path::Path::new(&self.data_dir),
+            ));
+            self.footprint_checked = Some(std::time::Instant::now());
+        }
     }
 
     /// Set the install directory.
@@ -414,5 +434,32 @@ mod tests {
         assert!((download.downloaded_mb() - 0.476).abs() < 0.01);
         assert!((download.total_mb() - 0.953).abs() < 0.01);
         assert_eq!(download.files_completed(), 3);
+    }
+
+    /// bead-05b: the footprint walk is throttled to once per 60 s — the
+    /// dashboard Tick must not re-walk the pack tree every second.
+    #[test]
+    fn test_footprint_refresh_throttled() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("a.bin"), vec![0u8; 10]).unwrap();
+
+        let mut state = crate::ui::scenery_state::SceneryState::new();
+        state.data_dir = tmp.path().to_string_lossy().into_owned();
+
+        state.maybe_refresh_footprint();
+        let first = state.footprint_bytes;
+        assert_eq!(first, Some(10));
+
+        // Second call within the window: no re-walk, value unchanged even
+        // though the tree grew.
+        std::fs::write(tmp.path().join("b.bin"), vec![0u8; 99]).unwrap();
+        state.maybe_refresh_footprint();
+        assert_eq!(state.footprint_bytes, first);
+
+        // Past the window: re-walk picks up the new file.
+        state.footprint_checked =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(61));
+        state.maybe_refresh_footprint();
+        assert_eq!(state.footprint_bytes, Some(109));
     }
 }

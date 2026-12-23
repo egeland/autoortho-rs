@@ -60,6 +60,23 @@ pub fn handle_regions_load_failed(app: &mut AutoOrthoApp, err: String) {
     app.state.scenery.status = Some(format!("Error: {}", err));
 }
 
+/// bead-05b: warn-only pre-download space check. Free space must comfortably
+/// hold the download plus extraction headroom (2x the zip estimate); below
+/// that the status line gains a WARNING but the download proceeds (user
+/// policy: warn, never block — eviction of materialized tiles risks
+/// missing textures mid-flight).
+pub fn download_space_warning(free: Option<u64>, estimated_bytes: u64) -> Option<String> {
+    let free = free?;
+    if estimated_bytes == 0 || free >= estimated_bytes * 2 {
+        return None;
+    }
+    Some(format!(
+        "WARNING: only {:.1} GiB free for a {:.1} GiB download — disk may fill",
+        free as f64 / (1024.0 * 1024.0 * 1024.0),
+        estimated_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+    ))
+}
+
 pub fn handle_download_region(
     app: &mut AutoOrthoApp,
     region_id: String,
@@ -116,7 +133,16 @@ pub fn handle_download_region(
         .scenery
         .downloading
         .insert(region_id.clone(), dl_state.clone());
-    app.state.scenery.status = Some(format!("Downloading {}...", region_id));
+    // bead-05b: warn (don't block) when free space can't hold the download
+    // plus extraction headroom.
+    let space_note = download_space_warning(
+        crate::ui::helpers::available_space(&app.state.scenery.download_dir),
+        total_bytes,
+    );
+    app.state.scenery.status = Some(match space_note {
+        Some(w) => format!("Downloading {}... {w}", region_id),
+        None => format!("Downloading {}...", region_id),
+    });
 
     let download_dir = app.state.scenery.download_dir.clone();
     let data_dir = app.state.scenery.data_dir.clone();
@@ -220,6 +246,9 @@ pub fn handle_uninstall_region(app: &mut AutoOrthoApp, region_id: String) {
 pub fn handle_download_complete(app: &mut AutoOrthoApp, region_id: String, msg: String) {
     app.state.scenery.downloading.remove(&region_id);
     app.state.scenery.status = Some(msg.clone());
+    // bead-05b: fresh footprint right after an install.
+    app.state.scenery.footprint_checked = None;
+    app.state.scenery.maybe_refresh_footprint();
 
     // Real-files backend wiring: junction the installed pack into Custom
     // Scenery + register it in scenery_packs.ini (the mount did this
@@ -329,5 +358,27 @@ pub fn handle_download_failed(app: &mut AutoOrthoApp, region_id: String, err: St
         ));
     } else {
         app.state.scenery.status = Some(format!("Error downloading {}: {}", region_id, err));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// bead-05b: warn-only pre-download space check. Warn when free space
+    /// cannot comfortably hold the download plus extraction headroom (2x);
+    /// unknown free space stays silent (doctor covers it).
+    #[test]
+    fn test_download_space_warning() {
+        assert!(download_space_warning(None, 1000).is_none());
+        assert!(download_space_warning(Some(5000), 1000).is_none());
+        let w = download_space_warning(Some(1500), 1000).expect("warns under 2x headroom");
+        assert!(w.contains("free"), "warning mentions free space: {w}");
+    }
+
+    #[test]
+    fn test_download_space_warning_zero_estimate() {
+        // Nothing selected -> nothing to warn about.
+        assert!(download_space_warning(Some(10), 0).is_none());
     }
 }

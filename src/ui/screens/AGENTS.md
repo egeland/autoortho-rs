@@ -18,7 +18,9 @@ Each file implements one screen's `view()` and associated message handling:
   `xplane::gate_plugin::install`, bead-bdn), plus provider failover state
   from the gate AOQ2 health poll (bead-1wm). Route Prefetch stages a
   cost-estimate confirm dialog (tiles/GB/ETA) before starting unless
-  `flight.prefetch_auto_start` (prefetch_confirm_dialog, bead-5pr)
+  `flight.prefetch_auto_start` (prefetch_confirm_dialog, bead-5pr), plus a
+  Disk row (free space / cache usage / scenery footprint via
+  `disk_row_detail`, warn-only amber thresholds, bead-05b)
 - `developer.rs` — Debug tools, test tile generation, **Preflight Doctor**
   section (bead-i4e): "Run Doctor" button → `doctor::run(&config)` into
   `state.doctor_report`, rendered as colored PASS/WARN/FAIL lines
