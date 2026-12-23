@@ -252,9 +252,7 @@ fn region_row<'a>(
     } else if installed && !update_available {
         let covering_this = state.scenery.covering.as_deref() == Some(region.id.as_str());
         let cover_btn: Element<'a, Message> = if covering_this {
-            text("Covering pack (reads every .ter; 10-20 min)...")
-                .size(11)
-                .into()
+            text("Covering pack (10-20 min)...").size(11).into()
         } else {
             button(text(format!("{} Cover pack", helpers::ICON_CHECK)).size(11))
                 .padding([4, 10])
@@ -280,7 +278,10 @@ fn region_row<'a>(
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center)
-        .width(Length::FillPortion(4))
+        // bead-10e: Shrink, not FillPortion — a starved portion compressed
+        // the buttons to unreadable slivers ("U"); name/size columns absorb
+        // narrow-width pressure instead.
+        .width(Length::Shrink)
         .into()
     } else if update_available {
         row![
@@ -305,7 +306,7 @@ fn region_row<'a>(
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center)
-        .width(Length::FillPortion(4))
+        .width(Length::Shrink) // bead-10e
         .into()
     } else {
         let dl_label = if region.has_partial_download {
@@ -331,7 +332,7 @@ fn region_row<'a>(
             );
         }
 
-        actions.width(Length::FillPortion(4)).into()
+        actions.width(Length::Shrink).into() // bead-10e
     };
 
     container(
