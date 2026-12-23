@@ -30,3 +30,16 @@ pub fn handle_folder_picked(app: &mut AutoOrthoApp, field: String, path: String)
         _ => {}
     }
 }
+
+/// bead-bdn: copy a user-picked built plugin into the X-Plane Resources
+/// dir. Success is visible as the dashboard row flipping to "installed";
+/// failures surface loud via the error banner.
+pub fn handle_install_gate_plugin(app: &mut AutoOrthoApp, source: String) {
+    if let Err(e) = crate::xplane::gate_plugin::install(
+        &app.state.config.xplane_path,
+        std::path::Path::new(&source),
+    ) {
+        app.state
+            .set_error(format!("Gate plugin install failed: {e}"));
+    }
+}

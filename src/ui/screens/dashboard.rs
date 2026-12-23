@@ -128,12 +128,33 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         .spacing(12)
         .align_y(iced::Alignment::Center);
 
+    // Gate plugin row (bead-bdn): file-presence check + one-click install.
+    // A missing plugin is otherwise a silent failure — X-Plane loads before
+    // imagery is materialized and the user sees missing textures.
+    let plugin_status = crate::xplane::gate_plugin::status(&state.config.xplane_path);
+    let plugin_color = if plugin_status.is_installed() {
+        iced::Color::from_rgb(0.0, 0.6, 0.0)
+    } else {
+        iced::Color::from_rgb(0.8, 0.6, 0.0)
+    };
+    let plugin_btn = button(text("Install plugin…").size(13))
+        .padding([4, 12])
+        .on_press(Message::BrowseGatePlugin);
+    let plugin_row = row![
+        text("Gate plugin:").width(Length::Fixed(160.0)),
+        text(plugin_status.detail()).color(plugin_color).size(13),
+        plugin_btn,
+    ]
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
+
     let status_section = column![
         text("Services").size(18),
         rule::horizontal(1),
         web_status,
         xp_status,
         streamer_row,
+        plugin_row,
     ]
     .spacing(6);
 

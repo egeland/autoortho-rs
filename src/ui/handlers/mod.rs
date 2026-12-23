@@ -227,7 +227,7 @@ pub use services::{
 };
 pub use setup::{
     handle_browse_cache_dir, handle_browse_scenery_download_dir, handle_browse_xplane_path,
-    handle_folder_picked,
+    handle_folder_picked, handle_install_gate_plugin,
 };
 pub use simbrief::{
     handle_fetch_simbrief, handle_set_tile_provider, handle_simbrief_coverage_checked,

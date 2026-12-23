@@ -141,6 +141,10 @@ pub enum Message {
     BrowseXPlanePath,
     BrowseCacheDir,
     BrowseSceneryDownloadDir,
+    /// Open a file picker for a built gate plugin .xpl (bead-bdn).
+    BrowseGatePlugin,
+    /// User picked a plugin file; install it into X-Plane Resources.
+    GatePluginPicked(String),
     FolderPicked(String, String), // (field_name, path)
 
     // Window events
@@ -487,6 +491,8 @@ impl AutoOrthoApp {
                 return handlers::handle_browse_scenery_download_dir(self);
             }
             Message::FolderPicked(field, path) => handlers::handle_folder_picked(self, field, path),
+            Message::BrowseGatePlugin => return browse_gate_plugin(),
+            Message::GatePluginPicked(path) => handlers::handle_install_gate_plugin(self, path),
             Message::WindowOpened(id) => return handlers::handle_window_opened(self, id),
             Message::WindowRestoreSize(id, w, h) => {
                 return handlers::handle_window_restore_size(self, id, w, h);
@@ -1028,6 +1034,23 @@ pub(crate) fn browse_folder(field_name: &str, current_path: &str) -> Task<Messag
             Some(handle) => {
                 Message::FolderPicked(field.clone(), handle.path().to_string_lossy().into_owned())
             }
+            None => Message::Tick,
+        },
+    )
+}
+
+/// File picker for a built gate plugin .xpl (bead-bdn). Cancel -> Tick.
+pub(crate) fn browse_gate_plugin() -> Task<Message> {
+    Task::perform(
+        async {
+            rfd::AsyncFileDialog::new()
+                .set_title("Select gate plugin file")
+                .add_filter("X-Plane plugin", &["xpl"])
+                .pick_file()
+                .await
+        },
+        |result| match result {
+            Some(handle) => Message::GatePluginPicked(handle.path().to_string_lossy().into_owned()),
             None => Message::Tick,
         },
     )
@@ -1682,6 +1705,47 @@ mod tests {
         );
         assert!(app.state.error_message.is_some());
         assert!(app.streamer_tx.is_none());
+    }
+
+    /// bead-bdn: picking a built plugin file installs it into the X-Plane
+    /// Resources dir; the dashboard status flips to installed with no error.
+    #[test]
+    fn test_gate_plugin_install_via_message() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let xplane = tmp.path().join("X-Plane 12");
+        std::fs::create_dir_all(&xplane).unwrap();
+        app.state.config.xplane_path = xplane.to_string_lossy().into_owned();
+
+        let source = tmp.path().join("built_plugin.xpl");
+        std::fs::write(&source, b"plugin bytes").unwrap();
+
+        let _ = app.update(Message::GatePluginPicked(
+            source.to_string_lossy().into_owned(),
+        ));
+
+        assert!(
+            crate::xplane::gate_plugin::status(&app.state.config.xplane_path).is_installed(),
+            "plugin must be copied into X-Plane Resources"
+        );
+        assert!(app.state.error_message.is_none());
+    }
+
+    /// bead-bdn: a bad source must fail loud, never leave a half-install.
+    #[test]
+    fn test_gate_plugin_install_bad_source_surfaces_error() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        let tmp = tempfile::TempDir::new().unwrap();
+        app.state.config.xplane_path = tmp.path().to_string_lossy().into_owned();
+
+        let _ = app.update(Message::GatePluginPicked(
+            "/nonexistent-ao-bdn/ao_gate.xpl".to_string(),
+        ));
+
+        assert!(!crate::xplane::gate_plugin::status(&app.state.config.xplane_path).is_installed());
+        assert!(app.state.error_message.is_some());
     }
 
     #[test]

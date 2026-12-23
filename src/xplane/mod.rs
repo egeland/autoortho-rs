@@ -4,6 +4,7 @@
 pub mod averagers;
 pub mod codec;
 pub mod dataref;
+pub mod gate_plugin;
 pub mod simbrief;
 pub mod simbrief_adapter;
 pub mod traits;

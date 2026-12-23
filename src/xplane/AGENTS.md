@@ -15,6 +15,9 @@ X-Plane integration: flight data tracking, SimBrief flight plan parsing, UDP com
 - `traits.rs` — `FlightDataTracker`, `FlightPlanSource` traits
 - `codec.rs` — `RrefCodec`, RREF packet encode/decode
 - `simbrief_adapter.rs` — `SimBriefAdapter`
+- `gate_plugin.rs` — gate plugin install/verify (bead-bdn): `status()`
+  filesystem scan, `install()` copy into `Resources/plugins/<platform>/`,
+  `platform_plugin_dir()`
 
 ## Local Contracts
 
@@ -29,6 +32,11 @@ X-Plane integration: flight data tracking, SimBrief flight plan parsing, UDP com
 - `run_tracker()` in `udp_loop.rs` calls `tracker.update(lat, lon, alt_agl_m, ...)` with named fields
 - `FlightData` uses builder pattern: `FlightData::new().lat(45.0).lon(90.0)...`
 - `RrefCodec::encode_request()` / `decode_response()` — RREF protocol
+- Gate plugin contract (bead-bdn): deployed file is `ao_gate.xpl` inside
+  `Resources/plugins/{win_x64,mac_x64,linux_x64}/`; legacy `ao_spike.xpl`
+  is detection-only (pre-graduation deploys). `gate_plugin::status()` is
+  pure-filesystem and reused by `autoortho doctor` (bead-i4e) and the
+  dashboard row; install overwrites, never deletes other plugins
 
 ## Work Guidance
 
@@ -44,6 +52,8 @@ X-Plane integration: flight data tracking, SimBrief flight plan parsing, UDP com
 ## Verification
 
 - `cargo test --lib xplane`
+- Gate plugin: `cargo test --lib xplane::gate_plugin` (status/install/
+  platform-dir matrix, tempdir-based, no X-Plane needed)
 - Unit tests for RREF encode/decode, FlightDataStore update/averaging, builder pattern
 
 ## Child DOX Index
