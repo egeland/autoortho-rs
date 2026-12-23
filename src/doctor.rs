@@ -141,6 +141,9 @@ pub fn run(config: &AutoOrthoConfig) -> DoctorReport {
         )
     });
 
+    // 3b. scenery_packs.ini order (ADR scenery-packs-ini-ordering, bead-3p8)
+    checks.push(pack_order_check(&config.xplane_path));
+
     // 4. Disk space on the cache volume
     checks.push(disk_space_check(&config.cache_dir));
 
@@ -158,6 +161,39 @@ fn result(name: &'static str, status: CheckStatus, detail: &str) -> CheckResult 
         name,
         status,
         detail: detail.to_string(),
+    }
+}
+
+/// bead-3p8: ortho z_ packs must sit at the END of scenery_packs.ini; above
+/// airport packs they suppress them (field-confirmed 2026-11-08).
+fn pack_order_check(xplane_path: &str) -> CheckResult {
+    if xplane_path.is_empty() {
+        return result(
+            "Scenery pack order",
+            CheckStatus::Pass,
+            "n/a — X-Plane path not set",
+        );
+    }
+    let xdir = std::path::Path::new(xplane_path);
+    match crate::scenery::packs_ini::read_packs_ini(xdir) {
+        Err(crate::scenery::packs_ini::IniError::NotFound(_)) => result(
+            "Scenery pack order",
+            CheckStatus::Pass,
+            "no scenery_packs.ini yet",
+        ),
+        Err(e) => result(
+            "Scenery pack order",
+            CheckStatus::Warn,
+            &format!("cannot read scenery_packs.ini: {e}"),
+        ),
+        Ok(entries) => match crate::scenery::packs_ini::pack_order_violation(&entries) {
+            None => result(
+                "Scenery pack order",
+                CheckStatus::Pass,
+                "ortho packs at the end of scenery_packs.ini",
+            ),
+            Some(v) => result("Scenery pack order", CheckStatus::Warn, &v),
+        },
     }
 }
 
@@ -457,11 +493,54 @@ mod tests {
             "X-Plane path",
             "Gate plugin",
             "Scenery packs",
+            "Scenery pack order",
             "Disk space",
             "DDS cache",
             "Streamer gate",
         ] {
             assert!(report.find(name).is_some(), "missing check: {name}");
         }
+    }
+
+    /// bead-3p8: mis-ordered scenery_packs.ini surfaces as a doctor warning
+    /// naming both packs (CLI + GUI share doctor::run).
+    #[test]
+    fn test_pack_order_violation_warns() {
+        let tmp = TempDir::new().unwrap();
+        let xplane = tmp.path().join("X-Plane 12");
+        std::fs::create_dir_all(xplane.join("Custom Scenery")).unwrap();
+        std::fs::write(
+            xplane.join("Custom Scenery").join("scenery_packs.ini"),
+            "I\n1000 Version\nSCENERY\n\nSCENERY_PACK Custom Scenery/z_ao_na/\nSCENERY_PACK Custom Scenery/zzz_airports/\n",
+        )
+        .unwrap();
+        let mut config = test_config(&tmp);
+        config.xplane_path = xplane.to_string_lossy().into_owned();
+
+        let report = run(&config);
+        let check = report.find("Scenery pack order").unwrap();
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert!(check.detail.contains("z_ao_na"));
+        assert!(check.detail.contains("zzz_airports"));
+    }
+
+    #[test]
+    fn test_pack_order_correct_passes() {
+        let tmp = TempDir::new().unwrap();
+        let xplane = tmp.path().join("X-Plane 12");
+        std::fs::create_dir_all(xplane.join("Custom Scenery")).unwrap();
+        std::fs::write(
+            xplane.join("Custom Scenery").join("scenery_packs.ini"),
+            "I\n1000 Version\nSCENERY\n\nSCENERY_PACK Custom Scenery/zzz_airports/\nSCENERY_PACK Custom Scenery/z_ao_na/\n",
+        )
+        .unwrap();
+        let mut config = test_config(&tmp);
+        config.xplane_path = xplane.to_string_lossy().into_owned();
+
+        let report = run(&config);
+        assert_eq!(
+            report.find("Scenery pack order").unwrap().status,
+            CheckStatus::Pass
+        );
     }
 }

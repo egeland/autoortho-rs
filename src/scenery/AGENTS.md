@@ -35,6 +35,11 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
   risks missing-texture alerts. Visibility instead: dashboard Disk row
   (`installer::pack_footprint_bytes`, 60 s throttle) + pre-download space
   warning (`download_space_warning`, 2x headroom) + `autoortho doctor` checks.
+- Pack-order enforcement (bead-3p8, ADR scenery-packs-ini-ordering):
+  `packs_ini::pack_order_violation` detects ortho `z_` entries above enabled
+  non-ortho entries; surfaced as a doctor warning (`doctor::pack_order_check`,
+  CLI + GUI). `ensure_pack_entry` appends at the end — keep that behavior;
+  the check catches manual reordering afterwards.
 - DSF files define tile coverage; DDS textures generated on-the-fly
 - `installer.rs` re-exports `download` and `extract` for backward compatibility
 - Ortho (z_) pack entries MUST sit at the END of `scenery_packs.ini` (below

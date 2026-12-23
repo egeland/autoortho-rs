@@ -58,6 +58,39 @@ pub fn read_packs_ini(xplane_dir: &Path) -> Result<Vec<PackEntry>, IniError> {
     Ok(entries)
 }
 
+/// bead-3p8: scenery_packs.ini order contract (ADR
+/// scenery-packs-ini-ordering). X-Plane renders packs in file order
+/// (first = on top); an ortho `z_` pack above airport/landmark packs
+/// suppresses them. Returns a violation description when any enabled
+/// non-ortho entry follows an enabled ortho entry.
+///
+/// Limitation: disabled entries are ignored — X-Plane re-adds commented
+/// packs on rescan, but that path is out of scope here.
+pub fn pack_order_violation(entries: &[PackEntry]) -> Option<String> {
+    let seg = |path: &str| -> String {
+        path.split(['/', '\\'])
+            .rfind(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let first_ortho = entries
+        .iter()
+        .position(|e| e.enabled && seg(&e.path).starts_with("z_"))?;
+
+    entries[first_ortho + 1..].iter().find_map(|e| {
+        if e.enabled && !seg(&e.path).starts_with("z_") {
+            Some(format!(
+                "ortho pack '{}' sits above '{}' — X-Plane renders in file order, so the ortho hides airports/landmarks. Move the z_ entries to the END of scenery_packs.ini (ADR scenery-packs-ini-ordering)",
+                seg(&entries[first_ortho].path),
+                seg(&e.path)
+            ))
+        } else {
+            None
+        }
+    })
+}
+
 /// Write scenery_packs.ini, preserving order.
 pub fn write_packs_ini(xplane_dir: &Path, entries: &[PackEntry]) -> Result<(), IniError> {
     let ini_path = xplane_dir.join("Custom Scenery").join("scenery_packs.ini");
@@ -247,5 +280,67 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let result = read_packs_ini(tmp.path());
         assert!(result.is_err());
+    }
+
+    fn entry(path: &str) -> PackEntry {
+        PackEntry {
+            path: path.to_string(),
+            enabled: true,
+        }
+    }
+
+    /// bead-3p8 (ADR scenery-packs-ini-ordering): ortho z_ packs must sit
+    /// BELOW all non-ortho entries; above them, ortho suppresses airports.
+    #[test]
+    fn test_order_correct_no_violation() {
+        let entries = vec![
+            entry("Custom Scenery/zzz_airports/"),
+            entry("Custom Scenery/europe_vor/"),
+            entry("Custom Scenery/z_ao_na/"),
+            entry("Custom Scenery/z_ao_sa/"),
+        ];
+        assert!(pack_order_violation(&entries).is_none());
+    }
+
+    #[test]
+    fn test_ortho_above_airport_violates() {
+        let entries = vec![
+            entry("Custom Scenery/z_ao_na/"),
+            entry("Custom Scenery/zzz_airports/"),
+        ];
+        let v = pack_order_violation(&entries).expect("violation reported");
+        assert!(v.contains("z_ao_na"), "names the ortho pack: {v}");
+        assert!(v.contains("zzz_airports"), "names the buried pack: {v}");
+    }
+
+    #[test]
+    fn test_no_ortho_no_violation() {
+        let entries = vec![
+            entry("Custom Scenery/zzz_airports/"),
+            entry("Custom Scenery/forest_packs/"),
+        ];
+        assert!(pack_order_violation(&entries).is_none());
+    }
+
+    #[test]
+    fn test_bare_path_recognized() {
+        // Paths may appear without the "Custom Scenery/" prefix.
+        let entries = vec![entry("z_ao_na"), entry("zzz_airports")];
+        assert!(pack_order_violation(&entries).is_some());
+    }
+
+    #[test]
+    fn test_disabled_entries_ignored() {
+        // A disabled entry after ortho does not suppress anything today;
+        // X-Plane re-adds commented packs on rescan, but that is out of
+        // scope for this check (documented limitation).
+        let entries = vec![
+            entry("Custom Scenery/z_ao_na/"),
+            PackEntry {
+                path: "Custom Scenery/zzz_airports/".to_string(),
+                enabled: false,
+            },
+        ];
+        assert!(pack_order_violation(&entries).is_none());
     }
 }

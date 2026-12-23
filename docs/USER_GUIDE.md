@@ -314,9 +314,10 @@ Commands:
   gui               Launch the desktop UI
   run               Run the app (desktop UI; same as the default)
   doctor            Run preflight diagnostics: X-Plane path, gate plugin,
-                    scenery packs, disk space, DDS cache health, streamer
-                    gate ping. Exit code 1 if any check FAILs. Same checks
-                    as the Developer screen's "Run Doctor" button.
+                    scenery packs, scenery_packs.ini order, disk space,
+                    DDS cache health, streamer gate ping. Exit code 1 if
+                    any check FAILs. Same checks as the Developer screen's
+                    "Run Doctor" button.
   prepare           Pre-flight: materialize real DDS tiles into an installed
                     pack so X-Plane loads real scenery from files on disk
                     (--pack <ROOT> --lat <DEG> --lon <DEG> [--radius_km 5]
