@@ -167,6 +167,9 @@ pub struct AppState {
     // Route prefetch state
     pub prefetch: crate::ui::prefetch_state::PrefetchState,
 
+    /// Latest preflight doctor report (bead-i4e), rendered on Developer screen.
+    pub doctor_report: Option<crate::doctor::DoctorReport>,
+
     // Tile progress (shared with TileGenerator)
     pub tile_progress: Arc<TileProgress>,
 
@@ -239,6 +242,7 @@ impl AppState {
             prefetch: crate::ui::prefetch_state::PrefetchState::new(),
             tile_progress: Arc::new(TileProgress::new()),
             pending_confirm: None,
+            doctor_report: None,
         }
     }
 

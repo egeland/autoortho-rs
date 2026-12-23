@@ -35,6 +35,12 @@ pub fn handle_set_test_zoom(app: &mut AutoOrthoApp, v: u32) {
     app.state.dev_test.set_tile_zoom(v);
 }
 
+/// bead-i4e: run the preflight doctor checks. Synchronous — worst case is
+/// the 500 ms gate-ping timeout; the report renders on this screen.
+pub fn handle_run_doctor(app: &mut AutoOrthoApp) {
+    app.state.doctor_report = Some(crate::doctor::run(&app.state.config));
+}
+
 pub fn handle_fetch_test_tile(app: &mut AutoOrthoApp) -> Task<Message> {
     app.state.dev_test.start_tile_test();
 

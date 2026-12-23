@@ -19,7 +19,9 @@ Each file implements one screen's `view()` and associated message handling:
   from the gate AOQ2 health poll (bead-1wm). Route Prefetch stages a
   cost-estimate confirm dialog (tiles/GB/ETA) before starting unless
   `flight.prefetch_auto_start` (prefetch_confirm_dialog, bead-5pr)
-- `developer.rs` — Debug tools, test tile generation
+- `developer.rs` — Debug tools, test tile generation, **Preflight Doctor**
+  section (bead-i4e): "Run Doctor" button → `doctor::run(&config)` into
+  `state.doctor_report`, rendered as colored PASS/WARN/FAIL lines
 - `scenery.rs` — Scenery pack management UI
 - `about.rs` — Version info, links
 

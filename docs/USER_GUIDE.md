@@ -313,6 +313,10 @@ Commands:
   (none)            Launch the desktop UI (default)
   gui               Launch the desktop UI
   run               Run the app (desktop UI; same as the default)
+  doctor            Run preflight diagnostics: X-Plane path, gate plugin,
+                    scenery packs, disk space, DDS cache health, streamer
+                    gate ping. Exit code 1 if any check FAILs. Same checks
+                    as the Developer screen's "Run Doctor" button.
   prepare           Pre-flight: materialize real DDS tiles into an installed
                     pack so X-Plane loads real scenery from files on disk
                     (--pack <ROOT> --lat <DEG> --lon <DEG> [--radius_km 5]
@@ -333,6 +337,8 @@ Commands:
 
 ## Getting Help
 
+- **Preflight check**: run `autoortho doctor` (or Developer > Run Doctor in
+  the GUI) for a one-shot health report before flying
 - **Issues**: https://github.com/egeland/autoortho-rs/issues
 - **Discussions**: https://github.com/egeland/autoortho-rs/discussions
 - **Logs**: Check console output or `~/.cache/autoortho/logs/`

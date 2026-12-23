@@ -78,6 +78,8 @@ struct Cli {
 enum Commands {
     /// Reset the window position to centered
     ResetWindow,
+    /// Run preflight diagnostics: config, gate plugin, packs, disk, cache, gate
+    Doctor,
     /// Launch the desktop UI
     Gui,
     /// Test tile generation for a provider
@@ -181,6 +183,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!(
                 "Window position reset to centered. Launch with autoortho gui to see the change."
             );
+        }
+        Commands::Doctor => {
+            let report = autoortho_lib::doctor::run(&config);
+            println!("{report}");
+            if report.has_failures() {
+                std::process::exit(1);
+            }
         }
         Commands::Gui => {
             info!("Launching desktop UI");

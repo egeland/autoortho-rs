@@ -223,6 +223,41 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         space::vertical().height(20),
     ];
 
+    // --- Preflight Doctor (bead-i4e) ---
+    let mut doctor_section = column![
+        text("Preflight Doctor").size(18),
+        rule::horizontal(1),
+        text("Local diagnostics: X-Plane path, gate plugin, scenery packs, disk space, DDS cache, streamer gate.")
+            .size(13),
+        button(text("Run Doctor").size(14))
+            .padding([6, 16])
+            .on_press(Message::RunDoctor),
+    ]
+    .spacing(6);
+
+    if let Some(report) = &state.doctor_report {
+        for check in &report.checks {
+            let color = match check.status {
+                crate::doctor::CheckStatus::Pass => iced::Color::from_rgb(0.0, 0.6, 0.0),
+                crate::doctor::CheckStatus::Warn => iced::Color::from_rgb(0.8, 0.6, 0.0),
+                crate::doctor::CheckStatus::Fail => iced::Color::from_rgb(0.8, 0.1, 0.1),
+            };
+            doctor_section = doctor_section.push(
+                text(format!(
+                    "[{}] {} — {}",
+                    check.status.label(),
+                    check.name,
+                    check.detail
+                ))
+                .size(13)
+                .color(color),
+            );
+        }
+        let (pass, warn, fail) = report.counts();
+        doctor_section =
+            doctor_section.push(text(format!("{pass} pass, {warn} warn, {fail} fail")).size(13));
+    }
+
     let content = column![
         title,
         space::vertical().height(12),
@@ -233,6 +268,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         preview,
         fallback_section,
         presets,
+        doctor_section,
         notes,
     ]
     .spacing(4)

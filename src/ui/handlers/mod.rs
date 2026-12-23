@@ -206,7 +206,7 @@ pub fn set_debug_mode(state: &mut AppState, v: bool) {
 
 pub use cache::{handle_clear_dds_cache, handle_save_configuration};
 pub use dev_tools::{
-    handle_fallback_test_complete, handle_fetch_test_tile, handle_set_test_lat,
+    handle_fallback_test_complete, handle_fetch_test_tile, handle_run_doctor, handle_set_test_lat,
     handle_set_test_lon, handle_set_test_zoom, handle_test_fallback_lookup,
     handle_test_tile_complete, handle_test_tile_failed,
 };

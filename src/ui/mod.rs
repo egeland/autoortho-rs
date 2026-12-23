@@ -143,6 +143,8 @@ pub enum Message {
     BrowseSceneryDownloadDir,
     /// Open a file picker for a built gate plugin .xpl (bead-bdn).
     BrowseGatePlugin,
+    /// Run the preflight doctor checks (bead-i4e); result lands in state.
+    RunDoctor,
     /// User picked a plugin file; install it into X-Plane Resources.
     GatePluginPicked(String),
     FolderPicked(String, String), // (field_name, path)
@@ -492,6 +494,7 @@ impl AutoOrthoApp {
             }
             Message::FolderPicked(field, path) => handlers::handle_folder_picked(self, field, path),
             Message::BrowseGatePlugin => return browse_gate_plugin(),
+            Message::RunDoctor => handlers::handle_run_doctor(self),
             Message::GatePluginPicked(path) => handlers::handle_install_gate_plugin(self, path),
             Message::WindowOpened(id) => return handlers::handle_window_opened(self, id),
             Message::WindowRestoreSize(id, w, h) => {
@@ -1705,6 +1708,27 @@ mod tests {
         );
         assert!(app.state.error_message.is_some());
         assert!(app.streamer_tx.is_none());
+    }
+
+    /// bead-i4e: the GUI runs the same doctor checks as the CLI; the report
+    /// lands in state for the Developer screen to render.
+    #[test]
+    fn test_run_doctor_populates_report() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        let tmp = tempfile::TempDir::new().unwrap();
+        app.state.config.xplane_path = tmp.path().to_string_lossy().into_owned();
+        app.state.config.cache_dir = tmp.path().join("cache").to_string_lossy().into_owned();
+
+        let _ = app.update(Message::RunDoctor);
+
+        let report = app.state.doctor_report.expect("report populated");
+        assert!(report.find("X-Plane path").is_some());
+        assert!(report.find("Gate plugin").is_some());
+        assert!(report.find("Scenery packs").is_some());
+        assert!(report.find("Disk space").is_some());
+        assert!(report.find("DDS cache").is_some());
+        assert!(report.find("Streamer gate").is_some());
     }
 
     /// bead-bdn: picking a built plugin file installs it into the X-Plane
