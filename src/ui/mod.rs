@@ -1751,6 +1751,8 @@ mod tests {
     #[test]
     fn test_tick_refreshes_scenery_footprint() {
         setup_test_runtime();
+        // Tick saves config to the global path — guard the real config.
+        let _guard = crate::test_utils::ConfigGuard::capture();
         let mut app = AutoOrthoApp::new();
         let tmp = tempfile::TempDir::new().unwrap();
         let data = tmp.path().join("scenery").join("z_autoortho");
@@ -2028,6 +2030,8 @@ mod tests {
         use tempfile::TempDir;
 
         setup_test_runtime();
+        // Tick saves config to the global path — guard the real config.
+        let _guard = crate::test_utils::ConfigGuard::capture();
         let mut app = AutoOrthoApp::new();
 
         // Create a DdsCache with some data

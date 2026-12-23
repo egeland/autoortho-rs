@@ -241,3 +241,44 @@ mod tests {
         assert!(!config.scenery_download_dir.is_empty());
     }
 }
+
+/// Guard that restores the global config file after a test that triggers
+/// `AutoOrthoConfig::save()` — `Message::Tick` saves config periodically,
+/// and `save()` always writes the real `config_path()`. Without this,
+/// tests that mutate config (e.g. temp `cache_dir`) clobber the actual
+/// user config on the machine running the suite.
+pub struct ConfigGuard {
+    existed: bool,
+    contents: Option<String>,
+}
+
+impl ConfigGuard {
+    /// Snapshot the current global config file (create nothing).
+    pub fn capture() -> Self {
+        let path = crate::config::AutoOrthoConfig::config_path();
+        match std::fs::read_to_string(&path) {
+            Ok(contents) => Self {
+                existed: true,
+                contents: Some(contents),
+            },
+            Err(_) => Self {
+                existed: false,
+                contents: None,
+            },
+        }
+    }
+}
+
+impl Drop for ConfigGuard {
+    fn drop(&mut self) {
+        let path = crate::config::AutoOrthoConfig::config_path();
+        match (&self.existed, &self.contents) {
+            (true, Some(contents)) => {
+                let _ = std::fs::write(&path, contents);
+            }
+            _ => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
