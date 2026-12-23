@@ -10,9 +10,40 @@ This guide covers installation of AutoOrtho on macOS, Linux, and Windows.
 - **RAM**: 4GB minimum, 8GB recommended
 - **Network**: Broadband connection for tile downloading
 
-## Pre-requisites
+## Install a Release Binary (recommended)
 
-### Rust Toolchain
+Download the archive for your platform from the GitHub Releases page:
+
+<https://github.com/egeland/autoortho-rs/releases>
+
+Unpack it and run `autoortho` (add `--gui` on platforms where the binary
+defaults to CLI mode). No Rust toolchain needed.
+
+### X-Plane Gate Plugin
+
+The gate plugin holds X-Plane flight load until AutoOrtho has real imagery
+on disk around your aircraft. It is a single `.xpl` file, currently **not**
+included in release archives — build it once from source:
+
+```bash
+cargo build --release -p xplane-plugin
+```
+
+Then copy the output into your X-Plane installation:
+
+| Platform | Plugin file | Destination |
+|----------|-------------|-------------|
+| Windows  | `target/release/ao_spike.dll` → rename `ao_gate.xpl` | `X-Plane 12/Resources/plugins/win_x64/` |
+| macOS    | `target/release/libao_spike.dylib` → rename `ao_gate.xpl` | `X-Plane 12/Resources/plugins/mac_x64/` |
+| Linux    | `target/release/libao_spike.so` → rename `ao_gate.xpl` | `X-Plane 12/Resources/plugins/linux_x64/` |
+
+Restart X-Plane afterwards. Without the plugin everything still works —
+X-Plane just may load scenery before imagery is materialized (fail-safe:
+no hanging).
+
+## Build from Source
+
+### Pre-requisites
 
 AutoOrtho is built with Rust. Install the Rust toolchain:
 
@@ -55,12 +86,14 @@ cargo build --release
 1. Open AutoOrtho GUI
 2. Browse to your X-Plane folder (e.g., `/Applications/X-Plane 12`)
 3. Configure tile provider (default: ArcGIS)
-4. Click "Start" to begin
+4. Install a scenery region on the Scenery screen (Download)
+5. Before flying: Start Services + toggle Streamer on the Dashboard
 
 AutoOrtho no longer mounts a filesystem: DDS tiles are materialized as real
 files into your scenery packs (pre-flight via `autoortho prepare`, en-route
-via `autoortho stream`) and the X-Plane gate plugin holds flight load until
-ground imagery is ready. See `docs/adr/plugin-real-files-backend.md`.
+via `autoortho stream` or the Dashboard streamer toggle) and the X-Plane
+gate plugin holds flight load until ground imagery is ready. See
+`docs/adr/plugin-real-files-backend.md`.
 
 ## Linux Installation
 
@@ -140,10 +173,11 @@ Look for these success messages:
 
 ### X-Plane Settings
 
-1. Set X-Plane to use the AutoOrtho folder as a scenery pack:
-   - X-Plane Settings > Scenery > Settings
-   - Add the AutoOrtho mount path to scenery configuration
-   - Recommended: Place at top of scenery priority list
+1. Scenery packs are linked automatically when you install a region in
+   the AutoOrtho GUI (`autoortho scenery-install` on CLI). The pack entry
+   is appended at the **end** of `scenery_packs.ini` — leave it there.
+   X-Plane renders scenery in list order (first = on top); ortho above
+   airport packs suppresses airports.
 
 2. Configure X-Plane graphics settings:
    - Higher texture resolution = more detailed satellite imagery
@@ -191,6 +225,11 @@ rmdir /s %APPDATA%\autoortho
 ```
 
 ## Updating
+
+**Release binary:** download the newer archive from GitHub Releases and
+replace the binary.
+
+**From source:**
 
 ```bash
 # Pull latest changes

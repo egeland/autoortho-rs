@@ -17,16 +17,40 @@ This guide covers how to use AutoOrtho after installation. For installation inst
    - Configure zoom range (default: 10-18)
    - Click "Save & Continue"
 
-3. **Configure X-Plane:**
-   - Open X-Plane settings
-   - Navigate to Scenery > Settings
-   - Add the AutoOrtho mount path as a scenery pack
-   - Place it at the top of the priority list
+3. **Install the gate plugin** (one time):
+   AutoOrtho serves imagery as real DDS files; an X-Plane plugin holds
+   flight load until the tiles around your aircraft are ready. Copy the
+   plugin for your platform into X-Plane (see
+   [Installation](INSTALLATION.md#x-plane-gate-plugin)). Without it X-Plane
+   still works — it just may load before imagery is on disk.
 
-4. **Start AutoOrtho:**
-   - Click "Start" in the AutoOrtho UI
-   - The virtual filesystem will mount
-   - X-Plane will now load satellite imagery
+4. **Install a scenery region:**
+   - Open the **Scenery** screen and click **Refresh**
+   - Find the region covering your departure area (e.g. `z_na_08` for the
+     western US) and click **Download**
+   - AutoOrtho extracts the pack and links it into X-Plane's
+     `Custom Scenery` automatically. The pack entry is appended at the
+     **end** of `scenery_packs.ini` — leave it there. X-Plane renders
+     scenery in list order (first = on top); ortho above airport packs
+     would hide airports.
+   - Optional: click **Cover pack** to write placeholder tiles so the
+     whole region loads without missing-texture alerts while real imagery
+     streams in (takes 10-20 minutes).
+
+5. **Before a flight:**
+   - On the **Dashboard**, click **Start Services** (flight tracker + web UI)
+   - Toggle **Streamer** on. The streamer answers the gate plugin and
+     materializes real imagery around the aircraft as you fly.
+   - Optional: enter your SimBrief user ID in Settings, then click
+     **Prefetch Route** to pre-build tiles along your filed route
+     (a cost-estimate dialog shows tiles/GB/ETA first; prefetched tiles
+     are shared with the streamer and never re-downloaded).
+
+6. **Fly.** Load a flight in X-Plane. If the gate plugin is installed and
+   the streamer is running, X-Plane waits until the ground around the
+   aircraft is ready, then loads with satellite imagery. If anything is
+   missing, X-Plane proceeds immediately (fail-safe) — you may see
+   placeholder or missing textures until tiles arrive.
 
 ## User Interface
 
@@ -36,6 +60,9 @@ The main screen showing:
 - **Connection Status**: Shows X-Plane connection state
 - **Flight Info**: Current position, altitude, speed
 - **Tile Progress**: Download progress and statistics
+- **Streaming**: Streamer Start/Stop toggle with live
+  "tiles filled / ready / position" detail and provider failover state
+- **Route Prefetch**: Cost-estimate confirm dialog, then progress
 - **Web UI Link**: Quick access to web dashboard
 
 ### Settings Screen
@@ -122,19 +149,23 @@ Higher zoom = more detail, more data
 
 ### Prefetching a Route
 
-1. Settings > SimBrief
-2. Enter your User ID Number
-3. Click "Fetch Route"
-4. Go to Dashboard
-5. Click "Prefetch Route"
-6. Watch progress in tile stats
+1. Settings > Flight: enter your SimBrief User ID
+2. Go to Dashboard
+3. Click "Prefetch Route"
+4. Review the cost estimate (tiles / GB / ETA), click Confirm
+5. Tiles download in the background into the shared disk cache —
+   the streamer uses them without re-downloading
+
+> Prefetching is optional when streaming: the streamer already follows
+> your SimBrief route and materializes tiles ahead of the aircraft.
+> Prefetch is most useful for `prepare`-style pre-flight builds or slow
+> connections.
 
 ### Clearing Cache
 
 **Via GUI:**
-1. Developer > Cache Management
-2. Click "Clear DDS Cache"
-3. Confirm
+1. Settings > Cache
+2. Click "Clear DDS Cache" and confirm the dialog
 
 **Via Web UI:**
 1. Navigate to /cache
@@ -174,10 +205,11 @@ Configure behavior for missing tiles:
 
 Pre-download tiles for SimBrief flight plans:
 
-1. Enter SimBrief User ID
-2. Fetch route
-3. Click "Prefetch Route"
-4. Tiles download in background
+1. Enter SimBrief User ID in Settings
+2. Click "Prefetch Route" on the Dashboard
+3. Confirm the cost estimate
+4. Tiles download in the background into the shared disk cache (the
+   streamer reuses them)
 
 ## Tips and Best Practices
 
@@ -201,7 +233,9 @@ Pre-download tiles for SimBrief flight plans:
 
 ### X-Plane
 
-- **Place AutoOrtho at top** of scenery priority
+- **Leave AutoOrtho packs at the end** of `scenery_packs.ini` (AutoOrtho
+  manages this automatically). Ortho above airport packs hides airports —
+  this is X-Plane's rendering order, not configurable.
 - **Reload scenery** after changing providers
 - **Graphics settings** affect texture quality
 
@@ -224,10 +258,14 @@ Pre-download tiles for SimBrief flight plans:
 **Symptom:** Terrain without satellite overlay
 
 **Solutions:**
-1. Verify AutoOrtho is running (Dashboard green)
-2. Check X-Plane scenery settings
-3. Try different tile provider
-4. Enable debug logging for errors
+1. Verify AutoOrtho is running and the **Streamer** is toggled on (Dashboard)
+2. Verify a scenery region is installed (Scenery screen)
+3. Verify the gate plugin is installed in `X-Plane/Resources/plugins`
+   (X-Plane's Log.txt shows gate plugin lines when it loads)
+4. Check X-Plane scenery settings — the `z_ao_*` pack must be present and
+   near the **end** of the list
+5. Try different tile provider
+6. Enable debug logging for errors
 
 ### Slow Tile Loading
 
@@ -276,7 +314,7 @@ Commands:
   gui               Launch the desktop UI
   run               Run the app (desktop UI; same as the default)
   prepare           Pre-flight: materialize real DDS tiles into an installed
-                    pack so X-Plane loads real scenery with no mount running
+                    pack so X-Plane loads real scenery from files on disk
                     (--pack <ROOT> --lat <DEG> --lon <DEG> [--radius_km 5]
                      [--provider ARC] [--placeholder-fill] [--cover-pack])
   scenery-install   Download + install a scenery region (or selected packages)
