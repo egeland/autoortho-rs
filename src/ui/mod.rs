@@ -278,7 +278,24 @@ impl AutoOrthoApp {
                 handlers::handle_set_xplane_port(&mut self.state, &port_str);
             }
             Message::SetTileProvider(provider) => {
-                return handlers::handle_set_tile_provider(self, provider);
+                let task = handlers::handle_set_tile_provider(self, provider);
+                // bead-gy8: the provider now drives the streamer too. If a
+                // streamer is active, restart it so the change takes effect.
+                // Stop now, then defer the start briefly so the old streamer
+                // releases the UDP gate port (4390) before the new one binds.
+                if self.streamer_tx.is_some() {
+                    handlers::handle_stop_streamer(self);
+                    return Task::batch(vec![
+                        task,
+                        Task::perform(
+                            async {
+                                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            },
+                            |_| Message::StartStreamer,
+                        ),
+                    ]);
+                }
+                return task;
             }
             Message::SetMinZoom(zoom) => {
                 handlers::set_min_zoom(&mut self.state, zoom);
@@ -1724,6 +1741,28 @@ mod tests {
         );
         assert!(app.state.error_message.is_some());
         assert!(app.streamer_tx.is_none());
+    }
+
+    /// bead-gy8: the provider now drives the streamer too. With a streamer
+    /// active, SetTileProvider stops it so the deferred restart applies the
+    /// new provider (the old streamer must release the gate port first). The
+    /// deferred StartStreamer itself is covered by the start-streamer tests.
+    #[test]
+    fn test_set_tile_provider_stops_running_streamer_for_restart() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        // Simulate an active streamer (holding the shutdown sender).
+        let (tx, _rx) = tokio::sync::watch::channel(false);
+        app.streamer_tx = Some(tx);
+
+        let _ = app.update(Message::SetTileProvider("GO2".to_string()));
+
+        // Provider updated, and the running streamer stopped for the restart.
+        assert_eq!(app.state.config.tile.provider, "GO2");
+        assert!(
+            app.streamer_tx.is_none(),
+            "running streamer should be stopped so the restart applies the new provider"
+        );
     }
 
     /// bead-i4e: the GUI runs the same doctor checks as the CLI; the report

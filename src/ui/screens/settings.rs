@@ -2,7 +2,7 @@ use crate::dynamic_zoom::DynamicZoom;
 use crate::scenery::paths::custom_scenery_path;
 use crate::seasons::Season;
 use crate::tiles::fallback::FallbackLevel;
-use crate::tiles::provider::{PROVIDER_IDS, PROVIDER_INFO};
+use crate::tiles::provider::{PROVIDER_IDS, PROVIDER_INFO, provider_tos_warning};
 use crate::ui::Message;
 use crate::ui::state::AppState;
 use iced::widget::{
@@ -329,7 +329,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         text("Tiles").size(18),
         rule::horizontal(1),
         row![
-            text("Tile Provider:").width(Length::Fixed(160.0)),
+            text("Provider:").width(Length::Fixed(160.0)),
             pick_list(
                 PROVIDER_IDS,
                 Some(state.config.tile.provider.as_str()),
@@ -339,6 +339,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         ]
         .spacing(12)
         .align_y(iced::Alignment::Center),
+        // bead-gy8: surface Google's bulk-download ToS risk when selected
+        // (non-blocking — the user may still use it).
+        provider_tos_warning(state.config.tile.provider.as_str())
+            .map(|w| text(w).size(12))
+            .unwrap_or_else(|| text("").size(12)),
         row![
             text(format!("Min Zoom: {}", state.config.tile.min_zoom)).width(Length::Fixed(160.0)),
             slider(0..=20, state.config.tile.min_zoom, Message::SetMinZoom)

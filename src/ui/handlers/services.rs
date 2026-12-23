@@ -145,7 +145,7 @@ pub fn handle_start_streamer(app: &mut AutoOrthoApp) -> Task<Message> {
         packs,
         xplane,
         gate_bind,
-        provider: stream.provider.clone(),
+        provider: config.tile.provider.clone(),
         fallback: stream.fallback_lat.zip(stream.fallback_lon),
         ahead_km: stream.ahead_km,
         ready_km: stream.ready_km,

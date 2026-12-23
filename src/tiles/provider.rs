@@ -132,6 +132,20 @@ pub fn provider_info(id: &str) -> Option<&'static ProviderInfo> {
     PROVIDER_INFO.iter().find(|p| p.id.eq_ignore_ascii_case(id))
 }
 
+/// Non-blocking ToS notice for providers whose bulk-tile use is restricted.
+/// Google Maps (GO2) bulk downloads violate Google Maps ToS 3.2.3; users may
+/// still select it (bead-gy8), but the GUI surfaces the risk. Returns
+/// Some(warning) for Google, None for everything else.
+pub fn provider_tos_warning(provider_id: &str) -> Option<&'static str> {
+    if provider_id.eq_ignore_ascii_case("GO2") || provider_id.eq_ignore_ascii_case("GOOGLE") {
+        Some(
+            "Google bulk tile downloads may violate Google Maps ToS (3.2.3) — use at your own risk.",
+        )
+    } else {
+        None
+    }
+}
+
 /// Tile provider trait — object-safe via boxed futures.
 /// All providers must be Send + Sync for use behind Arc<dyn TileProvider>.
 pub trait TileProvider: Send + Sync {
@@ -1112,6 +1126,18 @@ mod tests {
     fn test_provider_info_case_insensitive() {
         let info = provider_info("go2").unwrap();
         assert_eq!(info.id, "GO2");
+    }
+
+    /// bead-gy8: Google is the only provider with a bulk-download ToS notice;
+    /// every other provider returns None (no warning clutter).
+    #[test]
+    fn test_provider_tos_warning_only_for_google() {
+        assert!(provider_tos_warning("GO2").is_some());
+        assert!(provider_tos_warning("GOOGLE").is_some());
+        assert!(provider_tos_warning("google").is_some());
+        assert!(provider_tos_warning("ARC").is_none());
+        assert!(provider_tos_warning("BI").is_none());
+        assert!(provider_tos_warning("").is_none());
     }
 
     #[test]

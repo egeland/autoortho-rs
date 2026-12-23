@@ -469,7 +469,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     let config_section = column![
         text("Configuration").size(18),
         rule::horizontal(1),
-        config_row("Tile Provider:", state.config.tile.provider.clone()),
+        config_row("Provider:", state.config.tile.provider.clone()),
         config_row(
             "Zoom Range:",
             format!(

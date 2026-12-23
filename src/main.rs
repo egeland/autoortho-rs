@@ -533,7 +533,7 @@ async fn run_stream(
             .parse()
             .map_err(|e| format!("streaming.gate_bind \"{}\": {e}", stream.gate_bind))?,
     };
-    let provider = provider.unwrap_or_else(|| stream.provider.clone());
+    let provider = provider.unwrap_or_else(|| config.tile.provider.clone());
     let fallback = match (lat, lon) {
         (Some(la), Some(lo)) => Some((la, lo)),
         (None, None) => stream.fallback_lat.zip(stream.fallback_lon),

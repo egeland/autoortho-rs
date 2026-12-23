@@ -57,7 +57,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
     // Tile provider
     let provider_row = row![
-        text("Tile Provider:").width(Length::Fixed(140.0)),
+        text("Provider:").width(Length::Fixed(140.0)),
         pick_list(
             PROVIDER_IDS,
             Some(state.config.tile.provider.as_str()),

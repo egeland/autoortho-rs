@@ -7,17 +7,17 @@ use crate::errors::ConfigError;
 
 /// Streaming configuration — knobs for the streamer service (`autoortho
 /// stream` and the GUI services screen). Nested `[streaming]` TOML section
-/// (like `fallback`), not flattened: `provider` would collide with
-/// `TileConfig::provider`.
+/// (like `fallback`), not flattened. Imagery provider is deliberately NOT
+/// here: it is unified under `[tile].provider` (bead-gy8) so one selection
+/// drives the GUI fetcher, route-prefetch, and the streamer alike. An old
+/// `[streaming] provider = "..."` key is ignored on load (serde skips
+/// unknown keys) — set `[tile].provider` instead.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct StreamingConfig {
     /// Gate query server bind address (host:port). The gate plugin talks to
     /// this port (default 4390).
     #[serde(default = "default_gate_bind")]
     pub gate_bind: String,
-    /// Tile provider for real-imagery fetches (e.g. "ARC").
-    #[serde(default = "default_provider")]
-    pub provider: String,
     /// Candidates this far from the path ahead (km).
     #[serde(default = "default_ahead_km")]
     pub ahead_km: f64,
@@ -41,7 +41,6 @@ impl Default for StreamingConfig {
     fn default() -> Self {
         Self {
             gate_bind: default_gate_bind(),
-            provider: default_provider(),
             ahead_km: default_ahead_km(),
             ready_km: default_ready_km(),
             move_threshold_km: default_move_threshold_km(),
@@ -59,12 +58,6 @@ impl StreamingConfig {
                 field: "streaming.gate_bind".into(),
                 message: format!("not a host:port address: {e}"),
             })?;
-        if self.provider.is_empty() {
-            return Err(ConfigError::FieldInvalid {
-                field: "streaming.provider".into(),
-                message: "must not be empty".into(),
-            });
-        }
         if self.ahead_km <= 0.0 {
             return Err(ConfigError::FieldInvalid {
                 field: "streaming.ahead_km".into(),
@@ -126,10 +119,6 @@ fn default_gate_bind() -> String {
     "127.0.0.1:4390".to_string()
 }
 
-fn default_provider() -> String {
-    "ARC".to_string()
-}
-
 fn default_ahead_km() -> f64 {
     3.0
 }
@@ -150,7 +139,6 @@ mod tests {
     fn test_streaming_config_defaults() {
         let config = StreamingConfig::default();
         assert_eq!(config.gate_bind, "127.0.0.1:4390");
-        assert_eq!(config.provider, "ARC");
         assert_eq!(config.ahead_km, 3.0);
         assert_eq!(config.ready_km, 1.0);
         assert_eq!(config.move_threshold_km, 1.0);
@@ -163,7 +151,6 @@ mod tests {
     fn test_streaming_config_serde_roundtrip() {
         let config = StreamingConfig {
             gate_bind: "0.0.0.0:4391".into(),
-            provider: "BING".into(),
             ahead_km: 5.0,
             ready_km: 2.0,
             move_threshold_km: 0.5,
@@ -173,7 +160,6 @@ mod tests {
         let toml = toml::to_string(&config).unwrap();
         let loaded: StreamingConfig = toml::from_str(&toml).unwrap();
         assert_eq!(config.gate_bind, loaded.gate_bind);
-        assert_eq!(config.provider, loaded.provider);
         assert_eq!(config.ahead_km, loaded.ahead_km);
         assert_eq!(config.ready_km, loaded.ready_km);
         assert_eq!(config.move_threshold_km, loaded.move_threshold_km);
@@ -186,7 +172,6 @@ mod tests {
         // A [streaming] section with only one key keeps defaults for the rest.
         let loaded: StreamingConfig = toml::from_str("gate_bind = \"127.0.0.1:4399\"\n").unwrap();
         assert_eq!(loaded.gate_bind, "127.0.0.1:4399");
-        assert_eq!(loaded.provider, "ARC");
         assert_eq!(loaded.ahead_km, 3.0);
     }
 
@@ -198,13 +183,6 @@ mod tests {
         assert!(
             matches!(err, ConfigError::FieldInvalid { field, .. } if field == "streaming.gate_bind")
         );
-    }
-
-    #[test]
-    fn test_streaming_config_validate_empty_provider() {
-        let mut config = StreamingConfig::default();
-        config.provider = String::new();
-        assert!(config.validate().is_err());
     }
 
     #[test]
