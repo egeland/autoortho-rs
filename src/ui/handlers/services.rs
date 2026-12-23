@@ -371,3 +371,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// bead-iut: "Prepare for flight" — start services and streamer in one go.
+/// Idempotent: components already running are left alone. Failures surface
+/// through the existing per-component error paths (fail loud).
+pub fn handle_prepare_for_flight(app: &mut AutoOrthoApp) -> Task<Message> {
+    let mut tasks = Vec::new();
+    if !app.state.any_service_running() {
+        tasks.push(handle_start_services(app));
+    }
+    if app.state.services.streamer != ServiceStatus::Running {
+        tasks.push(handle_start_streamer(app));
+    }
+    Task::batch(tasks)
+}

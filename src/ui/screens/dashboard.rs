@@ -187,6 +187,67 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     ]
     .spacing(6);
 
+    // --- Flight readiness checklist (bead-iut) ---
+    let packs_ready = !state.scenery.installed_packs.is_empty();
+    let plugin_ready = crate::xplane::gate_plugin::status(&state.config.xplane_path).is_installed();
+    let services_ready = state.any_service_running();
+    let streamer_ready = state.services.streamer == ServiceStatus::Running;
+    let gate_ready = state
+        .services
+        .streamer_live
+        .as_ref()
+        .and_then(|l| l.latest.lock().as_ref().map(|g| g.ready));
+    let position_ready = state.services.xplane_tracker == ServiceStatus::Running
+        || state
+            .services
+            .streamer_live
+            .as_ref()
+            .map(|l| {
+                l.pos
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().copied())
+                    .is_some()
+            })
+            .unwrap_or(false);
+    let readiness = readiness_checklist(
+        packs_ready,
+        plugin_ready,
+        services_ready,
+        streamer_ready,
+        gate_ready,
+        position_ready,
+    );
+    let all_ready = readiness.iter().all(|i| i.state == Readiness::Ready);
+    let prep_btn = if all_ready {
+        button(text("Ready to fly").size(14))
+            .padding([8, 16])
+            .style(button::text)
+    } else {
+        button(text("Prepare for flight").size(14))
+            .padding([8, 16])
+            .style(button::success)
+            .on_press(Message::PrepareForFlight)
+    };
+    let mut readiness_section = column![
+        text("Flight readiness").size(18),
+        rule::horizontal(1),
+        prep_btn,
+    ]
+    .spacing(6);
+    for item in &readiness {
+        let (icon, color) = match item.state {
+            Readiness::Ready => ("\u{2713}", iced::Color::from_rgb(0.0, 0.6, 0.0)),
+            Readiness::Action => ("!", iced::Color::from_rgb(0.8, 0.6, 0.0)),
+            Readiness::Waiting => ("\u{2026}", iced::Color::from_rgb(0.5, 0.5, 0.5)),
+        };
+        let line = match &item.note {
+            Some(n) => format!("{icon} {} — {n}", item.label),
+            None => format!("{icon} {}", item.label),
+        };
+        readiness_section = readiness_section.push(text(line).size(13).color(color));
+    }
+
     // --- Flight Plan section ---
     let flight_plan_section = {
         let mut section = column![text("Flight Plan").size(18), rule::horizontal(1),].spacing(6);
@@ -227,6 +288,17 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             }
 
             section = section.push(btn_row);
+
+            // bead-iut: prefetch is optional while streaming — the streamer
+            // materializes route tiles itself and both share the disk cache.
+            section = section.push(
+                text(
+                    "Prefetch is optional while streaming: the streamer materializes tiles \
+                     along your route itself; both share the same disk cache.",
+                )
+                .size(12)
+                .color(iced::Color::from_rgb(0.5, 0.5, 0.5)),
+            );
 
             // bead-5pr: cost-estimate confirm dialog before starting prefetch.
             // bead-v76: also surface a disk-space warning when present.
@@ -397,6 +469,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         space::vertical().height(20),
         status_section,
         space::vertical().height(20),
+        readiness_section,
+        space::vertical().height(20),
         flight_plan_section,
         space::vertical().height(20),
         config_section,
@@ -443,6 +517,108 @@ fn config_row(label: &'static str, value: String) -> Element<'static, Message> {
     ]
     .spacing(8)
     .into()
+}
+
+/// bead-iut: flight-readiness checklist item state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    /// Component is in place — green.
+    Ready,
+    /// User action needed (start it, install it) — amber.
+    Action,
+    /// Running/active but not yet satisfied (materializing, waiting for
+    /// feed) — neutral.
+    Waiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadinessItem {
+    pub label: &'static str,
+    pub state: Readiness,
+    pub note: Option<String>,
+}
+
+/// bead-iut: map component states to the flight-readiness checklist.
+/// Order is the intended setup order; "ready to fly" = all Ready.
+pub(crate) fn readiness_checklist(
+    packs_installed: bool,
+    plugin_installed: bool,
+    services_running: bool,
+    streamer_running: bool,
+    gate_ready: Option<bool>,
+    position_feed: bool,
+) -> Vec<ReadinessItem> {
+    let ground = match gate_ready {
+        Some(true) => ReadinessItem {
+            label: "Ground ready (gate)",
+            state: Readiness::Ready,
+            note: None,
+        },
+        Some(false) => ReadinessItem {
+            label: "Ground ready (gate)",
+            state: Readiness::Waiting,
+            note: Some("materializing ahead of aircraft".to_string()),
+        },
+        None if streamer_running => ReadinessItem {
+            label: "Ground ready (gate)",
+            state: Readiness::Waiting,
+            note: Some("waiting for gate reply".to_string()),
+        },
+        None => ReadinessItem {
+            label: "Ground ready (gate)",
+            state: Readiness::Action,
+            note: Some("start the streamer".to_string()),
+        },
+    };
+
+    vec![
+        ReadinessItem {
+            label: "Scenery packs installed",
+            state: if packs_installed {
+                Readiness::Ready
+            } else {
+                Readiness::Action
+            },
+            note: (!packs_installed).then(|| "download a region on the Scenery screen".to_string()),
+        },
+        ReadinessItem {
+            label: "Gate plugin installed",
+            state: if plugin_installed {
+                Readiness::Ready
+            } else {
+                Readiness::Action
+            },
+            note: (!plugin_installed).then(|| "use Install plugin… in Services".to_string()),
+        },
+        ReadinessItem {
+            label: "Services running",
+            state: if services_running {
+                Readiness::Ready
+            } else {
+                Readiness::Action
+            },
+            note: (!services_running).then(|| "start services (tracker + web UI)".to_string()),
+        },
+        ReadinessItem {
+            label: "Streamer running",
+            state: if streamer_running {
+                Readiness::Ready
+            } else {
+                Readiness::Action
+            },
+            note: (!streamer_running).then(|| "toggle Streamer on".to_string()),
+        },
+        ground,
+        ReadinessItem {
+            label: "Position feed",
+            state: if position_feed {
+                Readiness::Ready
+            } else {
+                Readiness::Waiting
+            },
+            note: (!position_feed).then(|| "waiting for plugin AOPOS / RREF".to_string()),
+        },
+    ]
 }
 
 /// Disk footprint row detail (bead-05b): free space, DDS cache usage,
@@ -627,5 +803,79 @@ mod tests {
             streamer_detail_text(Some(&live)),
             Some("waiting for position".to_string())
         );
+    }
+
+    /// bead-1no: the health panel's doctor summary — counts plus every
+    /// non-Pass check, so the dashboard surfaces the same diagnostics as
+    /// `autoortho doctor` on the CLI.
+    #[test]
+    fn test_doctor_summary_text() {
+        let mut report = DoctorReport::default();
+        report.checks.push(CheckResult {
+            name: "X-Plane path",
+            status: CheckStatus::Pass,
+            detail: "ok".into(),
+        });
+        report.checks.push(CheckResult {
+            name: "Gate plugin",
+            status: CheckStatus::Warn,
+            detail: "not installed".into(),
+        });
+        report.checks.push(CheckResult {
+            name: "Streamer gate",
+            status: CheckStatus::Fail,
+            detail: "invalid gate_bind".into(),
+        });
+
+        let text = doctor_summary_text(&report);
+        assert!(text.contains("1 pass, 1 warn, 1 fail"), "counts: {text}");
+        assert!(text.contains("Gate plugin"), "warn item listed: {text}");
+        assert!(text.contains("Streamer gate"), "fail item listed: {text}");
+        assert!(!text.contains("X-Plane path"), "passes omitted: {text}");
+    }
+
+    #[test]
+    fn test_doctor_summary_all_pass() {
+        let mut report = DoctorReport::default();
+        report.checks.push(CheckResult {
+            name: "a",
+            status: CheckStatus::Pass,
+            detail: "ok".into(),
+        });
+        assert_eq!(doctor_summary_text(&report), "all checks pass");
+    }
+
+    /// bead-iut: the readiness checklist maps component states to
+    /// Ready/Action/Waiting; "all ready" only when everything is Ready.
+    #[test]
+    fn test_readiness_checklist_all_ready() {
+        let items = readiness_checklist(true, true, true, true, Some(true), true);
+        assert_eq!(items.len(), 6);
+        assert!(items.iter().all(|i| i.state == Readiness::Ready));
+    }
+
+    #[test]
+    fn test_readiness_checklist_missing_components_need_action() {
+        let items = readiness_checklist(false, false, false, false, None, false);
+        assert!(items[0].state == Readiness::Action, "packs");
+        assert!(items[1].state == Readiness::Action, "plugin");
+        assert!(items[3].state == Readiness::Action, "streamer");
+        // Ground ready with no streamer: action, not waiting.
+        assert!(items[4].state == Readiness::Action, "ground ready");
+    }
+
+    #[test]
+    fn test_readiness_gate_materializing_is_waiting() {
+        // Streamer running but not yet ready: waiting, not an action item.
+        let items = readiness_checklist(true, true, true, true, Some(false), true);
+        let ground = items.iter().find(|i| i.label.contains("Ground")).unwrap();
+        assert!(ground.state == Readiness::Waiting);
+    }
+
+    #[test]
+    fn test_readiness_position_waiting_when_no_feed() {
+        let items = readiness_checklist(true, true, true, true, Some(true), false);
+        let pos = items.last().unwrap();
+        assert!(pos.state == Readiness::Waiting);
     }
 }

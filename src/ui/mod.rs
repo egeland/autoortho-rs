@@ -145,6 +145,8 @@ pub enum Message {
     BrowseGatePlugin,
     /// Run the preflight doctor checks (bead-i4e); result lands in state.
     RunDoctor,
+    /// Start services + streamer in one go (bead-iut flight-readiness).
+    PrepareForFlight,
     /// User picked a plugin file; install it into X-Plane Resources.
     GatePluginPicked(String),
     FolderPicked(String, String), // (field_name, path)
@@ -495,6 +497,7 @@ impl AutoOrthoApp {
             Message::FolderPicked(field, path) => handlers::handle_folder_picked(self, field, path),
             Message::BrowseGatePlugin => return browse_gate_plugin(),
             Message::RunDoctor => handlers::handle_run_doctor(self),
+            Message::PrepareForFlight => return handlers::handle_prepare_for_flight(self),
             Message::GatePluginPicked(path) => handlers::handle_install_gate_plugin(self, path),
             Message::WindowOpened(id) => return handlers::handle_window_opened(self, id),
             Message::WindowRestoreSize(id, w, h) => {
@@ -1734,8 +1737,7 @@ mod tests {
         assert!(report.find("Streamer gate").is_some());
     }
 
-    /// bead-bdn: picking a built plugin file installs it into the X-Plane
-    /// Resources dir; the dashboard status flips to installed with no error.
+    /// bead-05b: Tick refreshes the scenery footprint (60 s throttle).
     #[test]
     fn test_tick_refreshes_scenery_footprint() {
         setup_test_runtime();
@@ -1751,6 +1753,23 @@ mod tests {
         let _ = app.update(Message::Tick);
 
         assert_eq!(app.state.scenery.footprint_bytes, Some(42));
+    }
+
+    /// bead-iut: "Prepare for flight" starts services + streamer. With no
+    /// installed packs the streamer must fail loud, not silently no-op.
+    #[test]
+    fn test_prepare_for_flight_fails_loud_without_packs() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state.config.cache_dir = "/nonexistent-ao-iut-test".to_string();
+        app.state.config.xplane_path = "".to_string();
+
+        let _ = app.update(Message::PrepareForFlight);
+
+        assert!(
+            app.state.error_message.is_some() || app.state.scenery.status.is_some(),
+            "missing packs must surface a visible message"
+        );
     }
 
     /// bead-bdn: picking a built plugin file installs it into the X-Plane
