@@ -28,6 +28,10 @@ This guide covers how to use AutoOrtho after installation. For installation inst
    - Open the **Scenery** screen and click **Refresh**
    - Find the region covering your departure area (e.g. `z_na_08` for the
      western US) and click **Download**
+   - Unsure which region? Set your SimBrief User ID (Settings), fetch your
+     flight plan, then click **Suggest for route** on the Scenery screen —
+     it maps your departure airport to the exact package and offers a
+     one-click download.
    - AutoOrtho extracts the pack and links it into X-Plane's
      `Custom Scenery` automatically. The pack entry is appended at the
      **end** of `scenery_packs.ini` — leave it there. X-Plane renders

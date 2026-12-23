@@ -111,6 +111,10 @@ pub enum Message {
     // Scenery management
     SetSceneryDownloadDir(String),
     RefreshAvailableRegions,
+    /// bead-x91: recommend the package covering the SimBrief departure cell.
+    SuggestRegion,
+    /// bead-x91: suggestion lookup result (suggestion XOR error).
+    RegionSuggested(Option<crate::ui::state::RouteSuggestion>, Option<String>),
     RegionsLoaded(Vec<state::SceneryRegionInfo>),
     RegionsLoadFailed(String),
     DownloadRegion {
@@ -445,6 +449,12 @@ impl AutoOrthoApp {
             }
             Message::RefreshAvailableRegions => {
                 return handlers::handle_refresh_available_regions(self);
+            }
+            Message::SuggestRegion => {
+                return handlers::handle_suggest_region(self);
+            }
+            Message::RegionSuggested(suggestion, error) => {
+                handlers::handle_region_suggested(self, suggestion, error)
             }
             Message::RegionsLoaded(regions) => handlers::handle_regions_loaded(self, regions),
             Message::RegionsLoadFailed(err) => handlers::handle_regions_load_failed(self, err),
@@ -1753,6 +1763,70 @@ mod tests {
         let _ = app.update(Message::Tick);
 
         assert_eq!(app.state.scenery.footprint_bytes, Some(42));
+    }
+
+    /// bead-x91: the Scenery screen builds in every suggestion state
+    /// (idle / busy / suggestion / error) without panicking — covers the
+    /// view glue the pure-function tests can't reach.
+    #[test]
+    fn test_scenery_view_suggestion_states() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+
+        // Idle.
+        let _ = crate::ui::screens::scenery::view(&app.state);
+
+        // Busy.
+        app.state.scenery.suggesting = true;
+        let _ = crate::ui::screens::scenery::view(&app.state);
+
+        // Suggestion present.
+        app.state.scenery.suggesting = false;
+        app.state.scenery.suggestion = Some(crate::ui::state::RouteSuggestion {
+            region_id: "na".into(),
+            package: "z_na_08.zip".into(),
+            size_bytes: 1_500_000_000,
+        });
+        let _ = crate::ui::screens::scenery::view(&app.state);
+
+        // Error present.
+        app.state.scenery.suggestion = None;
+        app.state.scenery.suggestion_error = Some("no coverage".into());
+        let _ = crate::ui::screens::scenery::view(&app.state);
+    }
+
+    /// bead-x91: "Suggest for route" without a flight plan fails loud
+    /// synchronously (no network attempt).
+    #[test]
+    fn test_suggest_region_without_plan_errors() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state.simbrief.flight_plan = None;
+
+        let _ = app.update(Message::SuggestRegion);
+
+        assert!(app.state.scenery.suggestion_error.is_some());
+        assert!(app.state.scenery.suggestion.is_none());
+        assert!(!app.state.scenery.suggesting);
+    }
+
+    /// bead-x91: suggestion result lands in state and clears the busy flag.
+    #[test]
+    fn test_region_suggested_applies_result() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state.scenery.suggesting = true;
+
+        let suggestion = crate::ui::state::RouteSuggestion {
+            region_id: "na".into(),
+            package: "z_na_08.zip".into(),
+            size_bytes: 1_000_000,
+        };
+        let _ = app.update(Message::RegionSuggested(Some(suggestion.clone()), None));
+
+        assert!(!app.state.scenery.suggesting);
+        assert_eq!(app.state.scenery.suggestion, Some(suggestion));
+        assert!(app.state.scenery.suggestion_error.is_none());
     }
 
     /// bead-iut: "Prepare for flight" starts services + streamer. With no

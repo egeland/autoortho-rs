@@ -98,7 +98,7 @@ pub enum Screen {
 }
 
 pub use super::scenery_state::{
-    DownloadState, InstalledPackInfo, SceneryRegionInfo, SharedProgress,
+    DownloadState, InstalledPackInfo, RouteSuggestion, SceneryRegionInfo, SharedProgress,
 };
 pub use super::service_state::ServiceStatus;
 

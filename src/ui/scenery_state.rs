@@ -14,6 +14,15 @@ pub struct PackageInfo {
     pub size_bytes: u64,
 }
 
+/// bead-x91: scenery package recommended for the SimBrief departure
+/// airport's DSF cell (found via the catalog source repo's tile lists).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteSuggestion {
+    pub region_id: String,
+    pub package: String,
+    pub size_bytes: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct SceneryRegionInfo {
     pub id: String,
@@ -160,6 +169,13 @@ pub struct SceneryState {
     pub package_filter: Option<(String, String)>,
     /// Region currently getting whole-pack placeholder coverage (button busy).
     pub covering: Option<String>,
+    /// bead-x91: package recommended for the SimBrief departure cell.
+    pub suggestion: Option<RouteSuggestion>,
+    /// bead-x91: why no suggestion could be made (no plan, no coverage,
+    /// catalog empty, fetch failed).
+    pub suggestion_error: Option<String>,
+    /// bead-x91: suggestion lookup in flight (button busy).
+    pub suggesting: bool,
     /// Total size of installed scenery data (bead-05b dashboard row).
     pub footprint_bytes: Option<u64>,
     /// When the footprint was last computed (60 s throttle on Tick).
@@ -185,6 +201,9 @@ impl SceneryState {
             downloading: std::collections::HashMap::new(),
             package_filter: None,
             covering: None,
+            suggestion: None,
+            suggestion_error: None,
+            suggesting: false,
             footprint_bytes: None,
             footprint_checked: None,
         }

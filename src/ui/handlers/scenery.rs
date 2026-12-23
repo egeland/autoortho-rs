@@ -381,4 +381,170 @@ mod tests {
         // Nothing selected -> nothing to warn about.
         assert!(download_space_warning(Some(10), 0).is_none());
     }
+
+    fn fixture_regions() -> Vec<state::SceneryRegionInfo> {
+        vec![state::SceneryRegionInfo {
+            id: "na".into(),
+            name: "North America".into(),
+            version: "0.0.54".into(),
+            package_count: 1,
+            total_size_bytes: 2_000_000,
+            has_partial_download: false,
+            packages: vec![crate::ui::scenery_state::PackageInfo {
+                filename: "z_na_08.zip".into(),
+                size_bytes: 2_000_000,
+            }],
+        }]
+    }
+
+    /// bead-x91: suggestion message construction — all three lookup
+    /// outcomes, no network needed.
+    #[test]
+    fn test_suggestion_result_message_found() {
+        let msg = suggestion_result_message(
+            Ok(Some(("na".into(), "z_na_08.zip".into()))),
+            "+36-115.dsf",
+            &fixture_regions(),
+        );
+        match msg {
+            Message::RegionSuggested(Some(s), None) => {
+                assert_eq!(s.region_id, "na");
+                assert_eq!(s.package, "z_na_08.zip");
+                assert_eq!(s.size_bytes, 2_000_000, "size from catalog");
+            }
+            other => panic!("expected suggestion, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_suggestion_result_message_no_coverage() {
+        let msg = suggestion_result_message(Ok(None), "+90-179.dsf", &fixture_regions());
+        match msg {
+            Message::RegionSuggested(None, Some(err)) => {
+                assert!(err.contains("+90-179.dsf"), "names the cell: {err}");
+            }
+            other => panic!("expected error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_suggestion_result_message_fetch_error() {
+        let msg = suggestion_result_message(
+            Err(crate::scenery::discovery::DiscoveryError::Http(
+                "404".into(),
+            )),
+            "+36-115.dsf",
+            &fixture_regions(),
+        );
+        match msg {
+            Message::RegionSuggested(None, Some(err)) => {
+                assert!(err.contains("404"), "surfaces the failure: {err}");
+            }
+            other => panic!("expected error, got {other:?}"),
+        }
+    }
+}
+
+/// bead-x91: pure construction of the suggestion result message —
+/// lookup outcome + catalog -> Message (tested without network).
+pub(crate) fn suggestion_result_message(
+    result: Result<Option<(String, String)>, crate::scenery::discovery::DiscoveryError>,
+    cell: &str,
+    regions: &[state::SceneryRegionInfo],
+) -> Message {
+    match result {
+        Ok(Some((region_id, package))) => {
+            let size = regions
+                .iter()
+                .find(|r| r.id == region_id)
+                .and_then(|r| r.packages.iter().find(|p| p.filename == package))
+                .map(|p| p.size_bytes)
+                .unwrap_or(0);
+            Message::RegionSuggested(
+                Some(state::RouteSuggestion {
+                    region_id,
+                    package,
+                    size_bytes: size,
+                }),
+                None,
+            )
+        }
+        Ok(None) => Message::RegionSuggested(
+            None,
+            Some(format!(
+                "No catalog region covers {cell} — the departure may be outside \
+                 available ortho coverage"
+            )),
+        ),
+        Err(e) => Message::RegionSuggested(None, Some(format!("Tile list lookup failed: {e}"))),
+    }
+}
+
+/// bead-x91: recommend the scenery package covering the SimBrief departure
+/// airport's DSF cell. Probes the catalog source repo's per-region tile
+/// lists (async); failures and no-coverage surface as `suggestion_error`.
+pub fn handle_suggest_region(app: &mut AutoOrthoApp) -> Task<Message> {
+    let Some(plan) = app.state.simbrief.flight_plan.clone() else {
+        app.state.scenery.suggestion = None;
+        app.state.scenery.suggestion_error =
+            Some("Fetch a flight plan first (Flight Plan section on the Dashboard)".into());
+        return Task::none();
+    };
+    let dep_pos = plan
+        .fixes
+        .iter()
+        .find(|f| f.fix_type == "apt")
+        .or_else(|| plan.fixes.first())
+        .map(|f| (f.lat, f.lon));
+    let Some((dep_lat, dep_lon)) = dep_pos else {
+        app.state.scenery.suggestion = None;
+        app.state.scenery.suggestion_error = Some("Flight plan has no fixes".into());
+        return Task::none();
+    };
+    let region_ids: Vec<String> = app
+        .state
+        .scenery
+        .available_regions
+        .iter()
+        .map(|r| r.id.clone())
+        .collect();
+    if region_ids.is_empty() {
+        app.state.scenery.suggestion = None;
+        app.state.scenery.suggestion_error = Some("Refresh the scenery catalog first".into());
+        return Task::none();
+    }
+
+    app.state.scenery.suggesting = true;
+    app.state.scenery.suggestion = None;
+    app.state.scenery.suggestion_error = None;
+
+    let regions = app.state.scenery.available_regions.clone();
+    let (tx, rx) = oneshot::channel();
+    let rt = app.runtime.clone();
+    rt.spawn(async move {
+        let cell = crate::scenery::discovery::dsf_cell_for(dep_lat, dep_lon);
+        let result = crate::scenery::discovery::suggest_package_for_cell(&cell, &region_ids).await;
+        let _ = tx.send(suggestion_result_message(result, &cell, &regions));
+    });
+
+    Task::perform(
+        async {
+            rx.await.unwrap_or(Message::RegionSuggested(
+                None,
+                Some("Channel closed".into()),
+            ))
+        },
+        |m| m,
+    )
+}
+
+/// bead-x91: apply the suggestion lookup result.
+pub fn handle_region_suggested(
+    app: &mut AutoOrthoApp,
+    suggestion: Option<state::RouteSuggestion>,
+    error: Option<String>,
+) {
+    app.state.scenery.suggesting = false;
+    app.state.scenery.suggestion = suggestion;
+    app.state.scenery.suggestion_error = error;
 }

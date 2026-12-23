@@ -38,6 +38,47 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             .align_y(iced::Alignment::Center)
     };
 
+    // --- Route suggestion (bead-x91) ---
+    let mut suggest_section = column![].spacing(4);
+    let suggest_btn = if state.scenery.suggesting {
+        button(text("Checking coverage...").size(13)).padding([6, 14])
+    } else {
+        button(text("Suggest for route").size(13))
+            .padding([6, 14])
+            .on_press(Message::SuggestRegion)
+    };
+    suggest_section = suggest_section.push(suggest_btn);
+
+    if let Some(s) = &state.scenery.suggestion {
+        let mb = s.size_bytes as f64 / 1_048_576.0;
+        suggest_section = suggest_section.push(
+            row![
+                text(format!(
+                    "Recommended for your route: {} (~{mb:.0} MB, region {})",
+                    s.package, s.region_id
+                ))
+                .size(13)
+                .color(iced::Color::from_rgb(0.0, 0.6, 0.0)),
+                button(text("Download").size(13))
+                    .padding([4, 12])
+                    .style(button::success)
+                    .on_press(Message::DownloadRegion {
+                        region: s.region_id.clone(),
+                        packages: vec![s.package.clone()],
+                    }),
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    if let Some(err) = &state.scenery.suggestion_error {
+        suggest_section = suggest_section.push(
+            text(err.clone())
+                .size(13)
+                .color(iced::Color::from_rgb(0.8, 0.6, 0.0)),
+        );
+    }
+
     // --- Region list ---
     let region_list = if state.scenery.available_regions.is_empty() && !state.scenery.refreshing {
         column![text("Click Refresh to check for available scenery packs.").size(14)]
@@ -67,6 +108,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         title,
         space::vertical().height(10),
         refresh_row,
+        space::vertical().height(6),
+        suggest_section,
         space::vertical().height(10),
         region_list,
         space::vertical().height(20),

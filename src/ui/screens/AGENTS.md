@@ -31,7 +31,11 @@ Each file implements one screen's `view()` and associated message handling:
 - `developer.rs` — Debug tools, test tile generation, **Preflight Doctor**
   section (bead-i4e): "Run Doctor" button → `doctor::run(&config)` into
   `state.doctor_report`, rendered as colored PASS/WARN/FAIL lines
-- `scenery.rs` — Scenery pack management UI
+- `scenery.rs` — Scenery pack management UI; "Suggest for route" button
+  maps the SimBrief departure airport's DSF cell to the covering package
+  via the catalog source repo's per-region tile lists
+  (`discovery::suggest_package_for_cell`), with one-click single-package
+  Download (bead-x91)
 - `about.rs` — Version info, links
 
 ## Local Contracts

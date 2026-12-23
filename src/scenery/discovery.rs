@@ -6,7 +6,7 @@
 
 use serde::Deserialize;
 use thiserror::Error;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 const RELEASES_URL: &str = "https://api.github.com/repos/kubilus1/autoortho-scenery/releases";
 const USER_AGENT: &str = "autoortho-rs/0.1";
@@ -221,9 +221,130 @@ struct GitHubAsset {
     size: u64,
 }
 
+// ---------------------------------------------------------------------------
+// Route-based package suggestion (bead-x91): map a departure airport's DSF
+// cell to the package that covers it, using the catalog source repo's
+// per-region tile lists.
+// ---------------------------------------------------------------------------
+
+/// Makefile.tiles SPLITSIZE (catalog-side convention): each
+/// `z_<region>_<NN>.zip` packages this many consecutive DSF cells from the
+/// region's tile list — zip N holds lines N*125..(N+1)*125 (0-based).
+pub const TILE_LIST_CHUNK_SIZE: usize = 125;
+
+const TILE_LIST_BASE: &str = "https://raw.githubusercontent.com/kubilus1/autoortho-scenery/master";
+
+/// DSF cell name for a lat/lon pair (X-Plane tile naming, 1 deg cells).
+/// The cell boundary nearer zero names the cell: KLAS (36.08, -115.15) ->
+/// "+36-115.dsf", Sydney (-33.94, 151.18) -> "-33+151.dsf", Paris
+/// (48.86, 2.35) -> "+48+002.dsf". Verified against the catalog lists.
+pub fn dsf_cell_for(lat: f64, lon: f64) -> String {
+    format!("{:+03}{:+04}.dsf", lat.trunc() as i64, lon.trunc() as i64)
+}
+
+/// Which package number covers `cell`: zip N holds lines N*CHUNK..(N+1)*CHUNK
+/// of the region tile list. None when the cell isn't in the list.
+pub fn package_number_for_cell(tile_list: &[String], cell: &str) -> Option<usize> {
+    let pos = tile_list.iter().position(|c| c == cell)?;
+    Some(pos / TILE_LIST_CHUNK_SIZE)
+}
+
+/// Fetch a region's DSF cell list from the catalog source repo (master).
+pub async fn fetch_tile_list(region: &str) -> Result<Vec<String>, DiscoveryError> {
+    let url = format!("{TILE_LIST_BASE}/{region}_tile_list");
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .build()
+        .map_err(|e| DiscoveryError::Http(e.to_string()))?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| DiscoveryError::Http(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(DiscoveryError::Http(format!(
+            "{region}_tile_list: HTTP {}",
+            resp.status()
+        )));
+    }
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| DiscoveryError::Http(e.to_string()))?;
+    Ok(text
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
+
+/// Departure cell -> `(region_id, package filename)`, or None when no
+/// catalog region's tile list covers the cell. Regions are probed in order;
+/// a region whose list fails to fetch is skipped (warned).
+pub async fn suggest_package_for_cell(
+    cell: &str,
+    region_ids: &[String],
+) -> Result<Option<(String, String)>, DiscoveryError> {
+    for id in region_ids {
+        match fetch_tile_list(id).await {
+            Ok(list) => {
+                if let Some(n) = package_number_for_cell(&list, cell) {
+                    return Ok(Some((id.clone(), format!("z_{id}_{n:02}.zip"))));
+                }
+            }
+            Err(e) => warn!("tile list fetch failed for region '{id}': {e}"),
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// bead-x91: cell naming verified against the catalog lists —
+    /// KLAS/Sydney/Paris cells exist in na/aus_pac/eur tile lists.
+    #[test]
+    fn test_dsf_cell_for_known_airports() {
+        assert_eq!(dsf_cell_for(36.08, -115.15), "+36-115.dsf"); // KLAS
+        assert_eq!(dsf_cell_for(-33.94, 151.18), "-33+151.dsf"); // Sydney
+        assert_eq!(dsf_cell_for(48.86, 2.35), "+48+002.dsf"); // Paris
+        assert_eq!(dsf_cell_for(0.0, 0.0), "+00+000.dsf");
+    }
+
+    #[test]
+    fn test_package_number_for_cell() {
+        let list: Vec<String> = (0..300).map(|i| format!("cell{i:03}.dsf")).collect();
+        assert_eq!(package_number_for_cell(&list, "cell000.dsf"), Some(0));
+        assert_eq!(package_number_for_cell(&list, "cell124.dsf"), Some(0));
+        assert_eq!(package_number_for_cell(&list, "cell125.dsf"), Some(1));
+        assert_eq!(package_number_for_cell(&list, "cell299.dsf"), Some(2));
+        assert_eq!(package_number_for_cell(&list, "cell300.dsf"), None);
+        assert_eq!(package_number_for_cell(&[], "cell000.dsf"), None);
+    }
+
+    /// KLAS's cell sits at line 1055 of the real na list -> chunk 8 ->
+    /// z_na_08 (matches field knowledge that z_na_08 covers KLAS).
+    #[test]
+    fn test_chunk_boundary_matches_catalog_layout() {
+        let list: Vec<String> = (0..1200).map(|i| format!("+{i:02}.dsf")).collect();
+        assert_eq!(package_number_for_cell(&list, "+1054.dsf"), Some(8));
+    }
+
+    /// Live check against the real catalog (opt-in: `cargo test -- --ignored`).
+    /// bead-x91 end-to-end mapping: KLAS -> na tile list -> z_na_08.
+    #[tokio::test]
+    #[ignore]
+    async fn test_live_suggest_klas() {
+        let list = fetch_tile_list("na").await.expect("fetch na tile list");
+        let cell = dsf_cell_for(36.08, -115.15);
+        assert_eq!(cell, "+36-115.dsf");
+        assert_eq!(
+            package_number_for_cell(&list, &cell),
+            Some(8),
+            "KLAS must map to z_na_08 in the live catalog"
+        );
+    }
 
     #[test]
     fn test_region_id_from_filename() {

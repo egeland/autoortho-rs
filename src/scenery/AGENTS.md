@@ -40,6 +40,13 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
   non-ortho entries; surfaced as a doctor warning (`doctor::pack_order_check`,
   CLI + GUI). `ensure_pack_entry` appends at the end — keep that behavior;
   the check catches manual reordering afterwards.
+- Route suggestion (bead-x91): DSF cell naming = boundary nearer zero
+  (`trunc()` toward zero): KLAS → `+36-115.dsf`, Sydney → `-33+151.dsf`.
+  Catalog source repo (`kubilus1/autoortho-scenery`, master) carries
+  `<region>_tile_list`; zip N holds lines N*125..(N+1)*125
+  (`TILE_LIST_CHUNK_SIZE`, Makefile.tiles SPLITSIZE convention). Live
+  mapping verified by the opt-in test `test_live_suggest_klas`
+  (`cargo test -- --ignored`). UI: Scenery screen "Suggest for route".
 - DSF files define tile coverage; DDS textures generated on-the-fly
 - `installer.rs` re-exports `download` and `extract` for backward compatibility
 - Ortho (z_) pack entries MUST sit at the END of `scenery_packs.ini` (below
