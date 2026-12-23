@@ -62,6 +62,10 @@ The main screen showing:
 - **Tile Progress**: Download progress and statistics
 - **Streaming**: Streamer Start/Stop toggle with live
   "tiles filled / ready / position" detail and provider failover state
+- **Flight readiness**: checklist (packs / plugin / services / streamer /
+  gate-ready / position) + "Prepare for flight" button
+- **Health**: X-Plane / provider / gate status lines + "Run health check"
+  (same checks as `autoortho doctor`)
 - **Route Prefetch**: Cost-estimate confirm dialog, then progress
 - **Web UI Link**: Quick access to web dashboard
 

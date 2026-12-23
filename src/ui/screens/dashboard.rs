@@ -248,6 +248,55 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         readiness_section = readiness_section.push(text(line).size(13).color(color));
     }
 
+    // --- Health panel (bead-1no): unified live status + doctor summary ---
+    let xp_connected = state.services.xplane_tracker == ServiceStatus::Running;
+    let tracker_pos = state.tracker.as_ref().map(|t| {
+        let d = t.get_flight_data();
+        (d.connected, d.data_valid, d.lat, d.lon)
+    });
+    let streamer_pos = state.services.streamer_live.as_ref().and_then(|l| {
+        l.pos
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|p| (p.lat, p.lon)))
+    });
+    let pos = health_position(tracker_pos, streamer_pos);
+    let streamer_running = state.services.streamer == ServiceStatus::Running;
+    let live = state.services.streamer_live.as_ref();
+    // Guards must outlive the rows call; park them here.
+    let health_guard = live.map(|l| l.health.lock());
+    let latest_guard = live.map(|l| l.latest.lock());
+    let health_rows = health_panel_rows(
+        xp_connected,
+        pos,
+        streamer_running,
+        health_guard.as_ref().and_then(|g| g.as_ref()),
+        latest_guard.as_ref().and_then(|g| g.as_ref()),
+    );
+
+    let mut health_section = column![text("Health").size(18), rule::horizontal(1),].spacing(6);
+    for (label, line, ok) in &health_rows {
+        health_section = health_section.push(health_row(label, line, *ok));
+    }
+    health_section = health_section.push(
+        button(text("Run health check").size(14))
+            .padding([6, 16])
+            .on_press(Message::RunDoctor),
+    );
+
+    if let Some(report) = &state.doctor_report {
+        for (line, fail, warn) in doctor_summary_lines(report) {
+            let color = if fail {
+                iced::Color::from_rgb(0.8, 0.1, 0.1)
+            } else if warn {
+                iced::Color::from_rgb(0.8, 0.6, 0.0)
+            } else {
+                iced::Color::from_rgb(0.0, 0.6, 0.0)
+            };
+            health_section = health_section.push(text(line).size(13).color(color));
+        }
+    }
+
     // --- Flight Plan section ---
     let flight_plan_section = {
         let mut section = column![text("Flight Plan").size(18), rule::horizontal(1),].spacing(6);
@@ -471,6 +520,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         space::vertical().height(20),
         readiness_section,
         space::vertical().height(20),
+        health_section,
+        space::vertical().height(20),
         flight_plan_section,
         space::vertical().height(20),
         config_section,
@@ -482,6 +533,19 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .max_width(700);
 
     container(content).center_x(Fill).into()
+}
+
+fn health_row(label: &'static str, value: &str, ok: bool) -> Element<'static, Message> {
+    row![
+        text(label).width(Length::Fixed(100.0)),
+        text(value.to_string()).size(13).color(if ok {
+            iced::Color::from_rgb(0.0, 0.6, 0.0)
+        } else {
+            iced::Color::from_rgb(0.5, 0.5, 0.5)
+        }),
+    ]
+    .spacing(8)
+    .into()
 }
 
 fn status_indicator<'a>(
@@ -517,6 +581,104 @@ fn config_row(label: &'static str, value: String) -> Element<'static, Message> {
     ]
     .spacing(8)
     .into()
+}
+
+/// bead-1no: health-panel position — tracker (RREF, fed by the AOPOS
+/// bridge) wins; falls back to the streamer's AOPOS position store.
+pub(crate) fn health_position(
+    tracker: Option<(bool, bool, f64, f64)>, // connected, data_valid, lat, lon
+    streamer_pos: Option<(f64, f64)>,
+) -> Option<(f64, f64)> {
+    tracker
+        .and_then(|(connected, valid, lat, lon)| (connected && valid).then_some((lat, lon)))
+        .or(streamer_pos)
+}
+
+/// bead-1no: pure formatting for the dashboard health rows — keeps the
+/// view glue thin and the state->text logic tested. Each row is
+/// (line, ok); `ok` drives the green/gray color. Rows are
+/// (label, line, ok).
+pub(crate) fn health_panel_rows(
+    xp_connected: bool,
+    pos: Option<(f64, f64)>,
+    streamer_running: bool,
+    provider: Option<&crate::tiles::provider::ProviderHealth>,
+    gate: Option<&crate::streamer::GateStatus>,
+) -> Vec<(&'static str, String, bool)> {
+    let xp_line = match pos {
+        Some((lat, lon)) => format!("Connected ({lat:.2}, {lon:.2})"),
+        None if xp_connected => "Connected".to_string(),
+        None => "Not connected — start a flight in X-Plane".to_string(),
+    };
+
+    let provider_row = if !streamer_running {
+        ("— (streamer off)".to_string(), false)
+    } else {
+        match provider {
+            Some(h) => {
+                if h.demoted {
+                    let mins = h.demote_remaining_secs.unwrap_or(0).div_ceil(60);
+                    (
+                        format!("failover — {} demoted, retry in {}m", h.primary_id, mins),
+                        false,
+                    )
+                } else {
+                    (format!("{} (primary)", h.primary_id), true)
+                }
+            }
+            None => ("— (no failover state yet)".to_string(), false),
+        }
+    };
+
+    let gate_row = if !streamer_running {
+        ("—".to_string(), false)
+    } else {
+        match gate {
+            Some(g) => {
+                if g.ready {
+                    (format!("Ready — {}/{} tiles", g.done, g.total), true)
+                } else {
+                    (format!("Materializing {}/{} tiles", g.done, g.total), false)
+                }
+            }
+            None => ("— (no gate reply yet)".to_string(), false),
+        }
+    };
+
+    vec![
+        ("X-Plane:", xp_line, xp_connected),
+        ("Provider:", provider_row.0, provider_row.1),
+        ("Gate:", gate_row.0, gate_row.1),
+    ]
+}
+
+/// bead-1no: doctor summary for the dashboard health panel — counts plus
+/// every non-Pass check, so the GUI surfaces the same diagnostics as
+/// `autoortho doctor` on the CLI. All-pass renders as a single line.
+/// Returns (line, is_fail, is_warn) so the view can color without
+/// re-parsing prefixes.
+pub(crate) fn doctor_summary_lines(
+    report: &crate::doctor::DoctorReport,
+) -> Vec<(String, bool, bool)> {
+    let (pass, warn, fail) = report.counts();
+    if warn + fail == 0 {
+        return vec![("all checks pass".to_string(), false, false)];
+    }
+    let mut lines = vec![(
+        format!("{pass} pass, {warn} warn, {fail} fail"),
+        false,
+        false,
+    )];
+    for c in &report.checks {
+        if c.status != crate::doctor::CheckStatus::Pass {
+            lines.push((
+                format!("[{}] {} — {}", c.status.label(), c.name, c.detail),
+                c.status == crate::doctor::CheckStatus::Fail,
+                c.status == crate::doctor::CheckStatus::Warn,
+            ));
+        }
+    }
+    lines
 }
 
 /// bead-iut: flight-readiness checklist item state.
@@ -692,6 +854,7 @@ pub(crate) fn streamer_detail_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doctor::{CheckResult, CheckStatus, DoctorReport};
 
     #[test]
     fn test_streamer_detail_text_none_when_not_started() {
@@ -805,11 +968,101 @@ mod tests {
         );
     }
 
+    /// bead-1no: health-panel position resolution — tracker wins when
+    /// valid; streamer AOPOS store is the fallback.
+    #[test]
+    fn test_health_position() {
+        assert_eq!(
+            health_position(Some((true, true, -33.94, 151.18)), Some((1.0, 2.0))),
+            Some((-33.94, 151.18))
+        );
+        // Tracker present but data invalid -> fallback.
+        assert_eq!(
+            health_position(Some((true, false, 0.0, 0.0)), Some((1.0, 2.0))),
+            Some((1.0, 2.0))
+        );
+        assert_eq!(health_position(None, Some((1.0, 2.0))), Some((1.0, 2.0)));
+        assert_eq!(health_position(None, None), None);
+    }
+
+    /// bead-1no: health panel row formatting — the dashboard's live
+    /// status lines (X-Plane / provider failover / gate) are pure state.
+    #[test]
+    fn test_health_panel_rows_streamer_off() {
+        let rows = health_panel_rows(false, None, false, None, None);
+        assert_eq!(
+            rows[0],
+            (
+                "X-Plane:",
+                "Not connected — start a flight in X-Plane".into(),
+                false
+            )
+        );
+        assert_eq!(rows[1].1, "— (streamer off)");
+        assert_eq!(rows[2].1, "—");
+    }
+
+    #[test]
+    fn test_health_panel_rows_connected_with_position() {
+        let rows = health_panel_rows(true, Some((-33.94, 151.18)), false, None, None);
+        assert!(rows[0].1.contains("-33.94"));
+        assert!(rows[0].2, "connected rows are ok/green");
+    }
+
+    #[test]
+    fn test_health_panel_rows_provider_states() {
+        use crate::tiles::provider::ProviderHealth;
+        let primary = ProviderHealth {
+            primary_id: "ARC".into(),
+            demoted: false,
+            demote_remaining_secs: None,
+            consecutive_failures: 0,
+            rate_limit_hits: 0,
+        };
+        let rows = health_panel_rows(true, None, true, Some(&primary), None);
+        assert_eq!(rows[1], ("Provider:", "ARC (primary)".into(), true));
+
+        let demoted = ProviderHealth {
+            demoted: true,
+            demote_remaining_secs: Some(120),
+            ..primary.clone()
+        };
+        let rows = health_panel_rows(true, None, true, Some(&demoted), None);
+        assert!(rows[1].1.contains("failover"));
+        assert!(rows[1].1.contains("retry in 2m"));
+        assert!(!rows[1].2);
+
+        // Streamer running, no health state yet.
+        let rows = health_panel_rows(true, None, true, None, None);
+        assert_eq!(rows[1].1, "— (no failover state yet)");
+    }
+
+    #[test]
+    fn test_health_panel_rows_gate_states() {
+        use crate::streamer::GateStatus;
+        let ready = GateStatus {
+            ready: true,
+            done: 109,
+            total: 109,
+        };
+        let rows = health_panel_rows(true, None, true, None, Some(&ready));
+        assert_eq!(rows[2], ("Gate:", "Ready — 109/109 tiles".into(), true));
+
+        let working = GateStatus {
+            ready: false,
+            done: 45,
+            total: 109,
+        };
+        let rows = health_panel_rows(true, None, true, None, Some(&working));
+        assert_eq!(rows[2].1, "Materializing 45/109 tiles");
+        assert!(!rows[2].2);
+    }
+
     /// bead-1no: the health panel's doctor summary — counts plus every
     /// non-Pass check, so the dashboard surfaces the same diagnostics as
     /// `autoortho doctor` on the CLI.
     #[test]
-    fn test_doctor_summary_text() {
+    fn test_doctor_summary_lines() {
         let mut report = DoctorReport::default();
         report.checks.push(CheckResult {
             name: "X-Plane path",
@@ -827,22 +1080,39 @@ mod tests {
             detail: "invalid gate_bind".into(),
         });
 
-        let text = doctor_summary_text(&report);
-        assert!(text.contains("1 pass, 1 warn, 1 fail"), "counts: {text}");
-        assert!(text.contains("Gate plugin"), "warn item listed: {text}");
-        assert!(text.contains("Streamer gate"), "fail item listed: {text}");
-        assert!(!text.contains("X-Plane path"), "passes omitted: {text}");
+        let lines = doctor_summary_lines(&report);
+        assert!(
+            lines[0].0.contains("1 pass, 1 warn, 1 fail"),
+            "counts: {:?}",
+            lines
+        );
+        assert!(lines.iter().any(|(l, ..)| l.contains("Gate plugin")));
+        assert!(lines.iter().any(|(l, ..)| l.contains("Streamer gate")));
+        assert!(
+            !lines.iter().any(|(l, ..)| l.contains("X-Plane path")),
+            "passes omitted"
+        );
     }
 
+    /// bead-1no: color flags per line — fail/warn drive dashboard colors.
     #[test]
-    fn test_doctor_summary_all_pass() {
+    fn test_doctor_summary_lines_flags() {
         let mut report = DoctorReport::default();
         report.checks.push(CheckResult {
-            name: "a",
-            status: CheckStatus::Pass,
-            detail: "ok".into(),
+            name: "w",
+            status: CheckStatus::Warn,
+            detail: "hmm".into(),
         });
-        assert_eq!(doctor_summary_text(&report), "all checks pass");
+        report.checks.push(CheckResult {
+            name: "f",
+            status: CheckStatus::Fail,
+            detail: "broken".into(),
+        });
+        let lines = doctor_summary_lines(&report);
+        assert_eq!(lines.len(), 3);
+        assert!(!lines[0].1 && !lines[0].2, "header uncolored");
+        assert!(lines[1].2 && !lines[1].1, "warn line");
+        assert!(lines[2].1 && !lines[2].2, "fail line");
     }
 
     /// bead-iut: the readiness checklist maps component states to

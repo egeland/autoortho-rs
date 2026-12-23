@@ -20,11 +20,14 @@ Each file implements one screen's `view()` and associated message handling:
   cost-estimate confirm dialog (tiles/GB/ETA) before starting unless
   `flight.prefetch_auto_start` (prefetch_confirm_dialog, bead-5pr), plus a
   Disk row (free space / cache usage / scenery footprint via
-  `disk_row_detail`, warn-only amber thresholds, bead-05b), plus a
+  `disk_row_detail`, warn-only amber thresholds, bead-05b), a
   Flight-readiness checklist (`readiness_checklist` pure function:
   packs / plugin / services / streamer / gate-ready / position feed →
   Ready/Action/Waiting) with a "Prepare for flight" button that batches
-  start-services + start-streamer (`handle_prepare_for_flight`, bead-iut).
+  start-services + start-streamer (`handle_prepare_for_flight`, bead-iut),
+  and a Health panel (`health_panel_rows` + `doctor_summary_lines` pure
+  functions: X-Plane / provider failover / gate state + "Run health
+  check" reusing doctor::run, bead-1no).
 - `developer.rs` — Debug tools, test tile generation, **Preflight Doctor**
   section (bead-i4e): "Run Doctor" button → `doctor::run(&config)` into
   `state.doctor_report`, rendered as colored PASS/WARN/FAIL lines
