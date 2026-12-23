@@ -118,6 +118,33 @@ jobs:
           echo "EOF" >> "$GITHUB_OUTPUT"
           cp dist-manifest.json "$BUILD_MANIFEST_NAME"
 
+      # bead-w8g: ship the gate plugin alongside the app so releases include
+      # ao_gate.xpl per platform (previously users had to build it by hand).
+      - name: Build + stage gate plugin artifact
+        shell: bash
+        run: |
+          mkdir -p target/distrib/plugin
+          case "${{ matrix.target }}" in
+            aarch64-apple-darwin)
+              # X-Plane is x86_64-only (Rosetta on Apple Silicon): the plugin
+              # must be mac_x64 even though dist ships the arm64 app.
+              rustup target add x86_64-apple-darwin
+              cargo build --release -p xplane-plugin --target x86_64-apple-darwin
+              cp target/x86_64-apple-darwin/release/libao_gate.dylib \
+                target/distrib/plugin/ao_gate-mac_x64.xpl
+              ;;
+            *windows*)
+              cargo build --release -p xplane-plugin
+              cp target/release/ao_gate.dll \
+                target/distrib/plugin/ao_gate-win_x64.xpl
+              ;;
+            *)
+              cargo build --release -p xplane-plugin
+              cp target/release/libao_gate.so \
+                target/distrib/plugin/ao_gate-linux_x64.xpl
+              ;;
+          esac
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -125,6 +152,7 @@ jobs:
           path: |
             ${{ steps.cargo-dist.outputs.paths }}
             ${{ env.BUILD_MANIFEST_NAME }}
+            target/distrib/plugin/ao_gate-*.xpl
 
   build-global-artifacts:
     needs: [plan, build-local-artifacts]

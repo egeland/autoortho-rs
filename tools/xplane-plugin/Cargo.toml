@@ -2,17 +2,13 @@
 name = "xplane-plugin"
 version = "0.11.0"
 edition = "2024"
-description = "PROTOTYPE spike (bead-svv): X-Plane plugin feasibility probe for replacing the FUSE/Dokan serving path. Throwaway - not for release."
+description = "AutoOrtho X-Plane gate plugin: holds flight load until the streamer has ground imagery ready (graduated from the bead-svv spike per docs/adr/plugin-real-files-backend.md)"
 publish = false
 
 [lib]
-name = "ao_spike"
+name = "ao_gate"
 crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
-
-[[bin]]
-name = "rref_probe"
-path = "src/bin/rref_probe.rs"
 
 [dependencies]
 autoortho = { path = "../.." }

@@ -8,11 +8,14 @@ phase — do not wire them into production code paths.
 
 ## Ownership
 
-- `xplane-plugin/` — PROTOTYPE: bead-svv spike (PR #517, closed) graduating
-  into the phase-3 gate plugin. `src/gate.rs` is the bead-pn3 gate state
-  machine + UDP reply codec + aircraft-position reporting (SDK dataref read,
-  `AOPOS` datagrams — RREF is broken on XP12.4.5-b1, bead-2gq). Host FFI
-  wiring lives in `src/lib.rs` (flight loop). See its README.
+- `xplane-plugin/` — GATE PLUGIN (graduated from the bead-svv spike per
+  `docs/adr/plugin-real-files-backend.md`; bead-w8g renamed lib
+  `ao_spike` → `ao_gate` and deleted the probe machinery). `src/gate.rs` is
+  the bead-pn3 gate state machine + UDP reply codec + aircraft-position
+  reporting (SDK dataref read, `AOPOS` datagrams — RREF is broken on
+  XP12.4.5-b1, bead-2gq). Host FFI wiring lives in `src/lib.rs` (flight
+  loop + PLANE_LOADED hold). Releases ship `ao_gate-<platform>.xpl`.
+  See its README.
 - `xplane-simulator/` — Tile DDS generator for benchmarks/test environments.
 
 ## Local Contracts

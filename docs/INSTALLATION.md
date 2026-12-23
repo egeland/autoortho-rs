@@ -22,24 +22,33 @@ defaults to CLI mode). No Rust toolchain needed.
 ### X-Plane Gate Plugin
 
 The gate plugin holds X-Plane flight load until AutoOrtho has real imagery
-on disk around your aircraft. It is a single `.xpl` file, currently **not**
-included in release archives — build it once from source:
+on disk around your aircraft. Recent release archives ship it per platform
+as `ao_gate-mac_x64.xpl` / `ao_gate-win_x64.xpl` / `ao_gate-linux_x64.xpl`
+— copy the one for your OS into `X-Plane 12/Resources/plugins/<platform>/`.
+The AutoOrtho GUI can do this for you: Dashboard → Gate plugin →
+"Install plugin…".
+
+Older releases (and source builds) need the plugin built once:
 
 ```bash
 cargo build --release -p xplane-plugin
 ```
 
-Then copy the output into your X-Plane installation:
+Then copy the output, renamed to `.xpl`, into your X-Plane installation:
 
 | Platform | Plugin file | Destination |
 |----------|-------------|-------------|
-| Windows  | `target/release/ao_spike.dll` → rename `ao_gate.xpl` | `X-Plane 12/Resources/plugins/win_x64/` |
-| macOS    | `target/release/libao_spike.dylib` → rename `ao_gate.xpl` | `X-Plane 12/Resources/plugins/mac_x64/` |
-| Linux    | `target/release/libao_spike.so` → rename `ao_gate.xpl` | `X-Plane 12/Resources/plugins/linux_x64/` |
+| Windows  | `target/release/ao_gate.dll` → rename `ao_gate.xpl` | `X-Plane 12/Resources/plugins/win_x64/` |
+| macOS    | `target/release/libao_gate.dylib` → rename `ao_gate.xpl` | `X-Plane 12/Resources/plugins/mac_x64/` |
+| Linux    | `target/release/libao_gate.so` → rename `ao_gate.xpl` | `X-Plane 12/Resources/plugins/linux_x64/` |
+
+macOS note: X-Plane is x86_64-only (Rosetta on Apple Silicon) — build the
+plugin with `--target x86_64-apple-darwin`.
 
 Restart X-Plane afterwards. Without the plugin everything still works —
 X-Plane just may load scenery before imagery is materialized (fail-safe:
-no hanging).
+no hanging). Legacy spike-era `ao_spike.xpl` deploys still work but should
+be replaced.
 
 ## Build from Source
 

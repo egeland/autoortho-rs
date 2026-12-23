@@ -390,7 +390,7 @@ impl GateHost {
         if let Err(e) = self.socket.send_to(QUERY_PACKET, self.daemon) {
             // Transient send errors are equivalent to silence: the state
             // machine's fail-safe handles them via the query deadline.
-            eprintln!("ao_spike: gate query send failed: {e}");
+            eprintln!("ao_gate: gate query send failed: {e}");
         }
     }
 
