@@ -243,6 +243,102 @@ pub async fn download_hash_file(
     Ok(true)
 }
 
+/// bead-jj4: delete superseded region zips after a newer one extracted.
+///
+/// User rule (conservative): the newest zip is NEVER deleted (reinstall /
+/// fallback value); a zip is deleted only when it is older (mtime) than the
+/// newest zip extracted in this run, belongs to `region_id` (`z_<id>_` /
+/// `y_<id>_` prefix, matching `clean_downloads`), and was not itself
+/// extracted this run. The `.sha256` sidecar goes with its zip.
+///
+/// Returns bytes freed.
+pub fn clean_superseded_zips(download_dir: &Path, region_id: &str, extracted: &[PathBuf]) -> u64 {
+    let mut freed = 0u64;
+    if !download_dir.exists() || extracted.is_empty() {
+        return 0;
+    }
+
+    // Newest mtime among the zips extracted this run.
+    let newest = extracted.iter().filter_map(|p| mtime(p)).max();
+    let Some(newest_mtime) = newest else {
+        return 0;
+    };
+    let extracted_names: Vec<String> = extracted
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+
+    let prefixes = [format!("z_{region_id}_"), format!("y_{region_id}_")];
+
+    let entries = match std::fs::read_dir(download_dir) {
+        Ok(e) => e,
+        Err(_) => return 0,
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_zip = name.ends_with(".zip") && prefixes.iter().any(|p| name.starts_with(p));
+        let is_sidecar =
+            name.ends_with(".zip.sha256") && prefixes.iter().any(|p| name.starts_with(p));
+        if !is_zip && !is_sidecar {
+            continue;
+        }
+        if extracted_names.contains(&name) {
+            continue;
+        }
+        // Sidecars are judged by their zip's age; the zip was already
+        // handled (or not) in this pass — delete the sidecar only when its
+        // zip is gone or also superseded. Simplest correct rule: a sidecar
+        // whose zip no longer exists is garbage.
+        if is_sidecar {
+            let zip_name = name.trim_end_matches(".sha256");
+            if std::fs::metadata(download_dir.join(zip_name)).is_err() {
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                if std::fs::remove_file(entry.path()).is_ok() {
+                    freed += size;
+                    debug!("Removed orphaned sidecar: {name}");
+                }
+            }
+            continue;
+        }
+
+        let Some(mtime) = mtime(&entry.path()) else {
+            continue;
+        };
+        if mtime >= newest_mtime {
+            continue;
+        }
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if std::fs::remove_file(entry.path()).is_ok() {
+            freed += size;
+            debug!("Removed superseded zip: {name}");
+            // Sidecar of the deleted zip is garbage too.
+            let sidecar = download_dir.join(format!("{name}.sha256"));
+            if let Ok(meta) = std::fs::metadata(&sidecar)
+                && std::fs::remove_file(&sidecar).is_ok()
+            {
+                freed += meta.len();
+            }
+        }
+    }
+
+    if freed > 0 {
+        info!(
+            "Freed {:.1} MB of superseded {} zips",
+            freed as f64 / 1_048_576.0,
+            region_id
+        );
+    }
+    freed
+}
+
+fn mtime(path: &Path) -> Option<i64> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+}
+
 /// Check if partial .tmp download files exist for a region.
 pub fn has_partial_downloads(download_dir: &Path, region_id: &str) -> bool {
     if !download_dir.exists() {
@@ -322,5 +418,121 @@ mod tests {
         assert!(removed > 0);
         assert!(!tmp.path().join("z_sa_00.zip").exists());
         assert!(tmp.path().join("z_na_00.zip").exists());
+    }
+
+    fn set_mtime(path: &std::path::Path, secs: i64) {
+        let ft = filetime::FileTime::from_unix_time(secs, 0);
+        filetime::set_file_mtime(path, ft).unwrap();
+    }
+
+    /// bead-jj4 user rule: keep the newest zip (reinstall/fallback value);
+    /// older zips of the same region go once a newer one extracted fine.
+    #[test]
+    fn test_superseded_zip_deleted_after_newer_extract() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let old = tmp.path().join("z_na_08.zip");
+        let new = tmp.path().join("z_na_08_v2.zip");
+        std::fs::write(&old, b"old version").unwrap();
+        std::fs::write(&new, b"new version bytes").unwrap();
+        set_mtime(&old, 1000);
+        set_mtime(&new, 2000);
+
+        let freed = clean_superseded_zips(tmp.path(), "na", &[new.clone()]);
+
+        assert_eq!(freed, b"old version".len() as u64);
+        assert!(!old.exists(), "superseded zip must be deleted");
+        assert!(new.exists(), "newest zip must never be deleted");
+    }
+
+    /// The zip just extracted is never deleted, even if a newer file lingers.
+    #[test]
+    fn test_extracted_zips_never_deleted() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let a = tmp.path().join("z_na_08.zip");
+        let b = tmp.path().join("z_na_09.zip");
+        std::fs::write(&a, b"aaaa").unwrap();
+        std::fs::write(&b, b"bbbb").unwrap();
+        set_mtime(&a, 1000);
+        set_mtime(&b, 2000);
+
+        let freed = clean_superseded_zips(tmp.path(), "na", &[a.clone(), b.clone()]);
+
+        assert_eq!(freed, 0);
+        assert!(a.exists());
+        assert!(b.exists());
+    }
+
+    /// Older-than-newest rule uses the newest EXTRACTED zip; a newer file
+    /// not extracted this run is untouched.
+    #[test]
+    fn test_unextracted_newer_zip_kept() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let old = tmp.path().join("z_na_08.zip");
+        let extracted = tmp.path().join("z_na_09.zip");
+        let newer_not_extracted = tmp.path().join("z_na_10.zip");
+        std::fs::write(&old, b"oo").unwrap();
+        std::fs::write(&extracted, b"ee").unwrap();
+        std::fs::write(&newer_not_extracted, b"nn").unwrap();
+        set_mtime(&old, 1000);
+        set_mtime(&extracted, 2000);
+        set_mtime(&newer_not_extracted, 3000);
+
+        let freed = clean_superseded_zips(tmp.path(), "na", &[extracted.clone()]);
+
+        assert_eq!(freed, 2);
+        assert!(!old.exists());
+        assert!(extracted.exists());
+        assert!(newer_not_extracted.exists(), "not ours to judge");
+    }
+
+    /// Deleting a zip removes its .sha256 sidecar too.
+    #[test]
+    fn test_sidecar_removed_with_zip() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let old = tmp.path().join("z_na_08.zip");
+        let sidecar = tmp.path().join("z_na_08.zip.sha256");
+        let new = tmp.path().join("z_na_08_v2.zip");
+        std::fs::write(&old, b"oo").unwrap();
+        std::fs::write(&sidecar, b"hash").unwrap();
+        std::fs::write(&new, b"nn").unwrap();
+        set_mtime(&old, 1000);
+        set_mtime(&sidecar, 1000);
+        set_mtime(&new, 2000);
+
+        let freed = clean_superseded_zips(tmp.path(), "na", &[new.clone()]);
+
+        assert_eq!(freed, b"oo".len() as u64 + b"hash".len() as u64);
+        assert!(!old.exists());
+        assert!(!sidecar.exists());
+    }
+
+    /// Other regions are never touched.
+    #[test]
+    fn test_other_region_kept() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let old_na = tmp.path().join("z_na_08.zip");
+        let old_sa = tmp.path().join("z_sa_08.zip");
+        let new_na = tmp.path().join("z_na_08_v2.zip");
+        std::fs::write(&old_na, b"nn").unwrap();
+        std::fs::write(&old_sa, b"ss").unwrap();
+        std::fs::write(&new_na, b"nn2").unwrap();
+        set_mtime(&old_na, 1000);
+        set_mtime(&old_sa, 1000);
+        set_mtime(&new_na, 2000);
+
+        let freed = clean_superseded_zips(tmp.path(), "na", &[new_na.clone()]);
+
+        assert_eq!(freed, 2);
+        assert!(!old_na.exists());
+        assert!(old_sa.exists(), "other region untouched");
+    }
+
+    /// Empty/missing inputs are a safe no-op.
+    #[test]
+    fn test_no_extracted_files_noop() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("z_na_08.zip"), b"x").unwrap();
+        assert_eq!(clean_superseded_zips(tmp.path(), "na", &[]), 0);
+        assert!(tmp.path().join("z_na_08.zip").exists());
     }
 }

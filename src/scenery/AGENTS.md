@@ -8,7 +8,8 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
 
 - `mod.rs` — Module re-exports
 - `discovery.rs` — Find installed scenery packs on disk
-- `download.rs` — HTTP downloads with resume support, SHA256 verification, progress tracking
+- `download.rs` — HTTP downloads with resume support, SHA256 verification,
+  progress tracking, superseded-zip cleanup (`clean_superseded_zips`)
 - `extract.rs` — ZIP extraction with progress reporting, path traversal protection
 - `installer.rs` — Pack metadata (`PackInfo`), save/load/list, re-exports from download/extract
 - `orchestrator.rs` — Business logic: region discovery, download+install workflow, progress tracking
@@ -43,6 +44,11 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
 ## Work Guidance
 
 - `download.rs` — HTTP logic, resume via Range header, SHA256 verification
+- Superseded-zip rule (bead-jj4, user decision): the newest region zip is
+  never deleted; older `z_<id>_`/`y_<id>_` zips (+ `.sha256` sidecars) are
+  deleted only after a newer zip of the same region extracted successfully
+  (mtime < newest extracted, not itself extracted this run). Hooked in
+  `orchestrator::download_and_install_packages` after the extract loop.
 - `extract.rs` — ZIP extraction, uses `extract_unwrapped_root_dir` for single-root archives
 - `installer.rs` — `PackInfo` metadata, `save_pack_info()`, `load_pack_info()`, `list_installed_packs()`
 - `orchestrator.rs` — `download_and_install_region()` coordinates the full workflow
@@ -61,7 +67,8 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
 ## Verification
 
 - `cargo test --lib scenery`
-- `download.rs` tests: has_partial_downloads, clean_downloads
+- `download.rs` tests: has_partial_downloads, clean_downloads,
+  clean_superseded_zips (newest-kept matrix, filetime mtimes)
 - `extract.rs` tests: extract_zip, extract_with_progress, traversal protection
 - `installer.rs` tests: save/load pack info, list installed, uninstall, migrate
 - `orchestrator.rs` tests: DownloadProgress tracking

@@ -7,6 +7,7 @@
 //! independently of the iced framework.
 
 use crate::scenery::discovery;
+use crate::scenery::download;
 use crate::scenery::installer;
 use crate::ui::scenery_state::{InstalledPackInfo, SceneryRegionInfo};
 use std::path::Path;
@@ -217,6 +218,10 @@ pub async fn download_and_install_packages(
     }
     progress.extracting.store(false, Ordering::Relaxed);
     progress.pack_current.store(total_packs, Ordering::Relaxed);
+
+    // bead-jj4: now that the newest zips extracted fine, older ones for this
+    // region are superseded. The newest zip is kept (reinstall/fallback).
+    download::clean_superseded_zips(download_path, region_id, &downloaded_files);
 
     // Save metadata
     let info = installer::PackInfo {
