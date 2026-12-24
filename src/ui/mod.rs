@@ -197,6 +197,9 @@ pub enum Message {
     SetPrefetchAirports(bool),
     SetPrefetchAutoStart(bool),
     SetAirportRadius(u32),
+    // Streaming radii (bead-bo4)
+    SetStreamingAheadKm(f64),
+    SetStreamingReadyKm(f64),
     FetchSimbrief,
     SimbriefLoaded(
         String,                         // summary
@@ -390,6 +393,12 @@ impl AutoOrthoApp {
             }
             Message::SetAirportRadius(v) => {
                 handlers::set_airport_radius(&mut self.state, v);
+            }
+            Message::SetStreamingAheadKm(v) => {
+                handlers::set_streaming_ahead_km(&mut self.state, v);
+            }
+            Message::SetStreamingReadyKm(v) => {
+                handlers::set_streaming_ready_km(&mut self.state, v);
             }
             Message::FetchSimbrief => return handlers::handle_fetch_simbrief(self),
             Message::SimbriefLoaded(summary, fixes, plan) => {
@@ -1575,6 +1584,22 @@ mod tests {
         assert!(!app.state.config.flight.prefetch_auto_start);
         let _ = app.update(Message::SetPrefetchAutoStart(true));
         assert!(app.state.config.flight.prefetch_auto_start);
+    }
+
+    #[test]
+    fn test_set_streaming_ahead_km_message() {
+        // bead-bo4: Settings sliders route through these messages.
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        let _ = app.update(Message::SetStreamingAheadKm(6.0));
+        assert_eq!(app.state.config.streaming.ahead_km, 6.0);
+        // ready clamps down when ahead drops below it
+        app.state.config.streaming.ready_km = 4.0;
+        let _ = app.update(Message::SetStreamingAheadKm(2.0));
+        assert_eq!(app.state.config.streaming.ready_km, 2.0);
+        let _ = app.update(Message::SetStreamingReadyKm(9.0));
+        assert_eq!(app.state.config.streaming.ready_km, 2.0);
+        assert!(app.state.config.streaming.validate().is_ok());
     }
 
     #[test]

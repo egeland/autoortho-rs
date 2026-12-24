@@ -10,7 +10,7 @@ Each file implements one screen's `view()` and associated message handling:
 
 - `welcome.rs` — First-run welcome wizard
 - `setup.rs` — X-Plane path configuration
-- `settings.rs` — Config editor (zoom rules, cache, provider, UI scale)
+- `settings.rs` — Config editor (zoom rules, cache, provider, UI scale, Streaming look-ahead/readiness radii sliders — `ready_km` clamped to `ahead_km` by the handlers, bead-bo4)
 - `dashboard.rs` — Live status display, tile stats, flight info; Services
   section has the Streamer row with its own Start/Stop toggle and live
   queue/position detail (streamer_detail_text helper, bead-wct), the Gate

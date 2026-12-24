@@ -805,6 +805,56 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     ]
     .spacing(8);
 
+    // -- Streaming section (bead-bo4): look-ahead + readiness radii.
+    // Ready is clamped to ahead by the handlers; show both in km.
+    let (streaming_ahead, streaming_ready) = streaming_slider_values(
+        state.config.streaming.ahead_km,
+        state.config.streaming.ready_km,
+    );
+    let streaming = column![
+        text("Streaming").size(18),
+        rule::horizontal(1),
+        tooltip(
+            row![
+                text(format!("Look-ahead: {} km", streaming_ahead))
+                    .width(Length::Fixed(160.0)),
+                slider(1u32..=30, streaming_ahead, |v| {
+                    Message::SetStreamingAheadKm(v as f64)
+                })
+                .width(Length::Fixed(200.0)),
+            ]
+            .spacing(12)
+            .align_y(iced::Alignment::Center),
+            container(
+                text("How far ahead of the flight path the streamer queues pack tiles for materialization. Applies on the next streamer start.")
+                    .size(12),
+            )
+            .padding(8)
+            .style(container::rounded_box),
+            tooltip::Position::Bottom,
+        ),
+        tooltip(
+            row![
+                text(format!("Readiness radius: {} km", streaming_ready))
+                    .width(Length::Fixed(160.0)),
+                slider(1u32..=30, streaming_ready, |v| {
+                    Message::SetStreamingReadyKm(v as f64)
+                })
+                .width(Length::Fixed(200.0)),
+            ]
+            .spacing(12)
+            .align_y(iced::Alignment::Center),
+            container(
+                text("The gate plugin holds the flight load until tiles within this radius are materialized. Never exceeds the look-ahead. Applies on the next streamer start.")
+                    .size(12),
+            )
+            .padding(8)
+            .style(container::rounded_box),
+            tooltip::Position::Bottom,
+        ),
+    ]
+    .spacing(8);
+
     // -- UI section --
     // Scale slider: 50% to 150%, stored as f64 (0.5 to 1.5)
     // Slider works with integers, so we use 50..150 and divide by 100
@@ -875,6 +925,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         space::vertical().height(16),
         rate_limit,
         space::vertical().height(16),
+        streaming,
+        space::vertical().height(16),
         ui_section,
         space::vertical().height(16),
         error_text,
@@ -887,6 +939,48 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     iced::widget::scrollable(container(content).center_x(Fill))
         .height(Fill)
         .into()
+}
+
+/// Slider values for the Streaming section (bead-bo4): km rounded to whole
+/// numbers, clamped to the slider range 1..=30 so a stray config value
+/// (e.g. ready_km > 30 or 0) can't put the slider out of range.
+pub fn streaming_slider_values(ahead_km: f64, ready_km: f64) -> (u32, u32) {
+    let clamp = |v: f64| (v.round() as i64).clamp(1, 30) as u32;
+    (clamp(ahead_km), clamp(ready_km))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::streaming_slider_values;
+
+    #[test]
+    fn streaming_slider_values_round_and_clamp() {
+        assert_eq!(streaming_slider_values(3.0, 1.0), (3, 1));
+        assert_eq!(
+            streaming_slider_values(0.0, 0.0),
+            (1, 1),
+            "zero clamps to range floor"
+        );
+        assert_eq!(
+            streaming_slider_values(99.0, 45.0),
+            (30, 30),
+            "over-range clamps to ceiling"
+        );
+        assert_eq!(
+            streaming_slider_values(2.6, 1.4),
+            (3, 1),
+            "rounds to nearest"
+        );
+    }
+
+    #[test]
+    fn settings_view_renders_with_defaults() {
+        // Smoke: the whole Settings layout (incl. the Streaming section,
+        // bead-bo4) builds without panicking against default config —
+        // slider ranges and config reads stay valid.
+        let state = crate::ui::state::AppState::new();
+        let _ = super::view(&state);
+    }
 }
 
 fn labeled_input<'a>(

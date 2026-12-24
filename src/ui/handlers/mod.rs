@@ -151,6 +151,22 @@ pub fn set_route_prefetch_radius(state: &mut AppState, v: u32) {
     state.config.flight.route_prefetch_radius_nm = v;
 }
 
+/// Streaming look-ahead radius (km). Clamps `ready_km` down when the
+/// readiness radius would exceed it — `StreamingConfig::validate` requires
+/// `ready_km <= ahead_km` (bead-bo4).
+pub fn set_streaming_ahead_km(state: &mut AppState, v: f64) {
+    state.config.streaming.ahead_km = v;
+    if state.config.streaming.ready_km > v {
+        state.config.streaming.ready_km = v;
+    }
+}
+
+/// Streaming readiness radius (km): the gate opens when this zone is
+/// materialized. Clamped to `ahead_km` (bead-bo4).
+pub fn set_streaming_ready_km(state: &mut AppState, v: f64) {
+    state.config.streaming.ready_km = v.min(state.config.streaming.ahead_km);
+}
+
 pub fn set_prefetch_route_percent(state: &mut AppState, v: u32) {
     state.config.flight.prefetch_route_percent = v;
 }
@@ -243,6 +259,28 @@ pub use window::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_set_streaming_radii_keep_ready_within_ahead() {
+        // bead-bo4: StreamingConfig::validate requires ready_km <= ahead_km.
+        // Sliders can violate it, so the handlers must clamp the pair.
+        let mut state = AppState::new();
+        set_streaming_ahead_km(&mut state, 5.0);
+        set_streaming_ready_km(&mut state, 2.0);
+        assert_eq!(state.config.streaming.ahead_km, 5.0);
+        assert_eq!(state.config.streaming.ready_km, 2.0);
+
+        // Lower ahead below ready -> ready clamps down.
+        set_streaming_ahead_km(&mut state, 1.5);
+        assert_eq!(state.config.streaming.ahead_km, 1.5);
+        assert_eq!(state.config.streaming.ready_km, 1.5);
+        assert!(state.config.streaming.validate().is_ok());
+
+        // Raise ready above ahead -> ready clamps down.
+        set_streaming_ready_km(&mut state, 9.0);
+        assert_eq!(state.config.streaming.ready_km, 1.5);
+        assert!(state.config.streaming.validate().is_ok());
+    }
 
     #[test]
     fn test_set_xplane_port_valid() {
