@@ -205,16 +205,24 @@ impl WorkQueue {
     }
 
     /// Gates for the plugin: ready = nothing pending within ready_km.
-    /// `done` counts processed tiles; `total` the queue size at build.
+    /// `done` counts processed tiles PLUS tiles already filled on disk that
+    /// are still in the queue: the gate status closure builds a FRESH queue
+    /// per query (bead-swv), so removal-based counting alone would report 0
+    /// forever even while the worker materializes.
     pub fn status(&self, materialized_pred: impl Fn(&Path, &PackTile) -> bool) -> GateStatus {
         let ready = !self
             .pending
             .iter()
             .any(|(p, t)| tile_overlaps_box(t, &self.ready_box) && !materialized_pred(p, t));
-        let done = (self.total - self.remaining()) as u32;
+        let processed = self.total - self.remaining();
+        let filled = self
+            .pending
+            .iter()
+            .filter(|(p, t)| materialized_pred(p, t))
+            .count();
         GateStatus {
             ready,
-            done,
+            done: processed as u32 + filled as u32,
             total: self.total as u32,
         }
     }
@@ -948,6 +956,37 @@ mod tests {
                 total: 3
             }
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queue_status_done_counts_filled_tiles_without_removal() {
+        // bead-swv: the gate status closure builds a FRESH queue per AOQ1
+        // query — the worker's removals never reach it. `done` must therefore
+        // count tiles already filled on disk, not just queue removals,
+        // or the Dashboard/Health tile count stays 0 forever.
+        let dir = temp_dir("filled");
+        make_pack(&dir, &["39325_60294_BI16.ter", "39325_60358_BI16.ter"]);
+        let packs = load_packs(&[dir.clone()]).unwrap();
+        let b = crate::tiles::coords::TileCoord {
+            row: 39325,
+            col: 60294,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+        let path = path_ahead(center.0, center.1, 90.0, 50.0);
+        let q = WorkQueue::new(&packs, center, &path, 8.0);
+        // Worker wrote this tile's DDS; nothing was removed from the queue.
+        let tile = PackTile {
+            row: 39325,
+            col: 60294,
+            zoom: 16,
+        };
+        let st = q.status(|p, t| t == &tile && p == &dir);
+        assert_eq!(st.done, 1, "filled tile must count even without removal");
+        assert!(st.ready, "ready-zone tile filled; far tile must not block");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
