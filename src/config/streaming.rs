@@ -28,6 +28,11 @@ pub struct StreamingConfig {
     /// (km).
     #[serde(default = "default_move_threshold_km")]
     pub move_threshold_km: f64,
+    /// Tile chunk fetch rate (requests/second) for the streamer's provider.
+    /// The RateLimiter clamps the top end (20); ARC e2e precedent tolerated
+    /// 20 rps without 429s (bead-0x4).
+    #[serde(default = "default_tile_rate_per_second")]
+    pub tile_rate_per_second: f64,
     /// Primary area latitude, used until the first position arrives. Must be
     /// paired with `fallback_lon`; None = wait for telemetry.
     #[serde(default)]
@@ -44,6 +49,7 @@ impl Default for StreamingConfig {
             ahead_km: default_ahead_km(),
             ready_km: default_ready_km(),
             move_threshold_km: default_move_threshold_km(),
+            tile_rate_per_second: default_tile_rate_per_second(),
             fallback_lat: None,
             fallback_lon: None,
         }
@@ -85,6 +91,12 @@ impl StreamingConfig {
         if self.move_threshold_km <= 0.0 {
             return Err(ConfigError::FieldInvalid {
                 field: "streaming.move_threshold_km".into(),
+                message: "must be positive".into(),
+            });
+        }
+        if self.tile_rate_per_second <= 0.0 {
+            return Err(ConfigError::FieldInvalid {
+                field: "streaming.tile_rate_per_second".into(),
                 message: "must be positive".into(),
             });
         }
@@ -131,6 +143,10 @@ fn default_move_threshold_km() -> f64 {
     1.0
 }
 
+fn default_tile_rate_per_second() -> f64 {
+    5.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,9 +158,27 @@ mod tests {
         assert_eq!(config.ahead_km, 3.0);
         assert_eq!(config.ready_km, 1.0);
         assert_eq!(config.move_threshold_km, 1.0);
+        assert_eq!(config.tile_rate_per_second, 5.0);
         assert!(config.fallback_lat.is_none());
         assert!(config.fallback_lon.is_none());
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_streaming_config_tile_rate_validation() {
+        // bead-0x4: a non-positive rate would stall the fetcher; the
+        // RateLimiter clamps the top end (MAX_RATE), validate owns the
+        // bottom end.
+        let bad = StreamingConfig {
+            tile_rate_per_second: 0.0,
+            ..StreamingConfig::default()
+        };
+        assert!(bad.validate().is_err());
+        let ok = StreamingConfig {
+            tile_rate_per_second: 12.0,
+            ..StreamingConfig::default()
+        };
+        assert!(ok.validate().is_ok());
     }
 
     #[test]
@@ -154,6 +188,7 @@ mod tests {
             ahead_km: 5.0,
             ready_km: 2.0,
             move_threshold_km: 0.5,
+            tile_rate_per_second: 8.0,
             fallback_lat: Some(-33.94),
             fallback_lon: Some(151.18),
         };
@@ -163,6 +198,7 @@ mod tests {
         assert_eq!(config.ahead_km, loaded.ahead_km);
         assert_eq!(config.ready_km, loaded.ready_km);
         assert_eq!(config.move_threshold_km, loaded.move_threshold_km);
+        assert_eq!(config.tile_rate_per_second, loaded.tile_rate_per_second);
         assert_eq!(config.fallback_lat, loaded.fallback_lat);
         assert_eq!(config.fallback_lon, loaded.fallback_lon);
     }

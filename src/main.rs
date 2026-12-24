@@ -571,6 +571,8 @@ async fn run_stream(
             simbrief_user_id: config.flight.simbrief_user_id.clone(),
             // bead-ntj: persist streamer tiles to the shared disk cache.
             dds_cache: autoortho_lib::app_context::AppContext::new_cache(config),
+            // bead-0x4: configurable fill rate from [streaming].tile_rate_per_second.
+            tile_rate: Some(stream.tile_rate_per_second),
         },
         shutdown_rx,
         None, // CLI stream: no shared GUI/webui tracker to bridge into
@@ -663,7 +665,7 @@ async fn run_prepare(
         return Ok(());
     }
 
-    let source = production_source(provider, dds_cache)?;
+    let source = production_source(provider, dds_cache, None)?;
     let started = std::time::Instant::now();
     let mut last_report = 0usize;
     let summary = prepare_region(&source, pack, &tiles, &bbox, |tick| {

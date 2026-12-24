@@ -16,7 +16,7 @@ Split into domain-specific sub-modules for **navigability**, not depth. Config i
 | `network.rs` | `NetworkConfig` — X-Plane connection, rate limiting |
 | `night.rs` | `NightConfig` — sun pitch thresholds |
 | `season.rs` | `SeasonConfig` — per-season saturation |
-| `streaming.rs` | `StreamingConfig` — gate service, provider, prefetch radii |
+| `streaming.rs` | `StreamingConfig` — gate service, provider, prefetch radii, `tile_rate_per_second` (chunk fetch rate, bead-0x4) |
 | `ui.rs` | `UiConfig` — scale, window position, debug mode, log rotation |
 
 ### Why split instead of a god object?

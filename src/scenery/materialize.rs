@@ -185,14 +185,12 @@ impl TileSource for TileResolution {
 pub fn production_source(
     provider: &str,
     dds_cache: Option<std::sync::Arc<parking_lot::Mutex<crate::pipeline::cache::DdsCache>>>,
+    tile_rate: Option<f64>,
 ) -> Result<TileResolution, String> {
     let prov = ProviderFactory::create_failover(provider)
         .ok_or_else(|| format!("unknown tile provider: {provider}"))?;
-    let fetcher = std::sync::Arc::new(TileFetcher::with_rate_limit(
-        prov,
-        provider,
-        RateLimitConfig::default().requests_per_second,
-    ));
+    let rate = tile_rate.unwrap_or(RateLimitConfig::default().requests_per_second);
+    let fetcher = std::sync::Arc::new(TileFetcher::with_rate_limit(prov, provider, rate));
     let generator = std::sync::Arc::new(TileGenerator::new(fetcher, provider));
     let tile_cache = match dds_cache {
         Some(cache) => TileCache::from_disk_arc(64, cache),
@@ -634,7 +632,7 @@ mod tests {
     fn test_production_source_exposes_provider_health() {
         // bead-1wm pass-through chain: production_source -> TileResolution ->
         // TileGenerator -> TileFetcher -> FailoverProvider.
-        let src = production_source("ARC", None).unwrap();
+        let src = production_source("ARC", None, None).unwrap();
         let h = src.provider_health().expect("failover-wrapped");
         assert_eq!(h.primary_id, "ARC");
         assert!(!h.demoted);
@@ -650,10 +648,10 @@ mod tests {
             crate::pipeline::cache::DdsCache::open(tmp.path().join("dds"), 64 * 1024 * 1024)
                 .unwrap(),
         ));
-        let src = production_source("ARC", Some(cache)).unwrap();
+        let src = production_source("ARC", Some(cache), None).unwrap();
         assert!(src.tile_cache().has_disk());
 
-        let src = production_source("ARC", None).unwrap();
+        let src = production_source("ARC", None, None).unwrap();
         assert!(!src.tile_cache().has_disk());
     }
 

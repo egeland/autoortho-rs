@@ -14,6 +14,33 @@ use std::time::Instant;
 use thiserror::Error;
 use tracing::{debug, warn};
 
+/// Chunks fetched in flight at once (bead-0x4). Bounded so a provider can't
+/// be swamped; the rate limiter still gates the actual request rate.
+const CHUNK_CONCURRENCY: usize = 8;
+
+/// Fetch `coords.len()` chunks with at most `limit` in flight, via
+/// `fetch(index)`. Results come back in INDEX order (futures_util
+/// `buffered` yields in stream order while polling up to `limit` at once —
+/// `buffer_unordered` would yield completion order and paste imagery into
+/// the wrong quadrant). `None` slots are holes the assembler fills with
+/// the fallback colour.
+async fn fetch_chunks_concurrent<F, Fut>(
+    coords: &[(u32, u32)],
+    limit: usize,
+    fetch: F,
+) -> Vec<Option<Vec<u8>>>
+where
+    F: Fn(usize) -> Fut,
+    Fut: std::future::Future<Output = Option<Vec<u8>>>,
+{
+    use futures_util::stream::StreamExt;
+    futures_util::stream::iter(0..coords.len())
+        .map(fetch)
+        .buffered(limit.max(1))
+        .collect::<Vec<_>>()
+        .await
+}
+
 /// Errors that can occur during tile generation.
 #[derive(Debug, Error)]
 pub enum TileGeneratorError {
@@ -122,26 +149,41 @@ impl TileGenerator {
             tp.start(row, col, zoom, maptype);
         }
 
-        let mut jpeg_chunks: Vec<Option<Vec<u8>>> = Vec::with_capacity(256);
-        let mut chunks_fetched = 0u32;
-        for (chunk_col, chunk_row) in grid.iter_chunks() {
+        let coords: Vec<(u32, u32)> = grid.iter_chunks().collect();
+        let fetcher = self.fetcher.clone();
+        let tile_progress = self.tile_progress.clone();
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let jpeg_chunks = fetch_chunks_concurrent(&coords, CHUNK_CONCURRENCY, |i| {
+            let (chunk_col, chunk_row) = coords[i];
+            // Custom-map per-chunk provider override (bead: same lookup as
+            // the old sequential loop).
             let provider_id = self.get_provider_for_tile(chunk_row, chunk_col, zoom);
-
-            let result = self
-                .fetcher
-                .get_chunk_data_with_provider(chunk_row, chunk_col, maptype, zoom, &provider_id)
-                .await;
-            match result {
-                Ok(Some(data)) => {
-                    jpeg_chunks.push(Some(data.to_vec()));
+            let fetcher = fetcher.clone();
+            let maptype = maptype.to_string();
+            let counter = counter.clone();
+            let tile_progress = tile_progress.clone();
+            async move {
+                let result = fetcher
+                    .get_chunk_data_with_provider(
+                        chunk_row,
+                        chunk_col,
+                        &maptype,
+                        zoom,
+                        &provider_id,
+                    )
+                    .await;
+                let slot = match result {
+                    Ok(Some(data)) => Some(data.to_vec()),
+                    _ => None,
+                };
+                let done = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if let Some(ref tp) = tile_progress {
+                    tp.update_progress(done);
                 }
-                _ => jpeg_chunks.push(None),
+                slot
             }
-            chunks_fetched += 1;
-            if let Some(ref tp) = self.tile_progress {
-                tp.update_progress(chunks_fetched);
-            }
-        }
+        })
+        .await;
 
         let result = assemble_tile(&jpeg_chunks, &config)
             .map_err(|e| TileGeneratorError::Io(e.to_string()))?;
@@ -195,6 +237,72 @@ mod tests {
         assert!(!result.dds_data.is_empty());
         // DDS magic number
         assert_eq!(&result.dds_data[0..4], b"DDS ");
+    }
+
+    #[tokio::test]
+    async fn fetch_chunks_concurrent_preserves_order() {
+        // bead-0x4: bounded-concurrent fetch must place each chunk at its
+        // row-major index — a reordering bug would paste imagery in the
+        // wrong quadrant (geographic corruption, invisible in tests that
+        // only check "a DDS came out"). Completion order here is the
+        // REVERSE of request order.
+        struct RevDelay;
+        impl RevDelay {
+            async fn fetch(&self, i: usize) -> Option<Vec<u8>> {
+                // Later indices finish first.
+                tokio::time::sleep(std::time::Duration::from_millis((32 - i as u64) * 2)).await;
+                Some(vec![i as u8; 4])
+            }
+        }
+        let d = RevDelay;
+        let coords: Vec<(u32, u32)> = (0..16).map(|i| (i as u32, 7)).collect();
+        let got = fetch_chunks_concurrent(&coords, 4, |i| d.fetch(i)).await;
+        assert_eq!(got.len(), 16);
+        for (i, slot) in got.iter().enumerate() {
+            assert_eq!(
+                slot.as_ref().map(|v| v[0]),
+                Some(i as u8),
+                "slot {i} holds the wrong chunk"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_chunks_concurrent_respects_limit() {
+        // Never more than `limit` fetches in flight (provider load bound).
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+        static MAX_SEEN: AtomicUsize = AtomicUsize::new(0);
+        let coords: Vec<(u32, u32)> = (0..64).map(|i| (i, 0)).collect();
+        let got = fetch_chunks_concurrent(&coords, 4, |_i| {
+            let n = IN_FLIGHT.fetch_add(1, Ordering::SeqCst) + 1;
+            MAX_SEEN.fetch_max(n, Ordering::SeqCst);
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+                Some(vec![])
+            }
+        })
+        .await;
+        assert_eq!(got.len(), 64);
+        assert!(
+            MAX_SEEN.load(Ordering::SeqCst) <= 4,
+            "in-flight exceeded the bound: {}",
+            MAX_SEEN.load(Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_chunks_concurrent_keeps_hole_positions() {
+        // Failed fetches stay None at their index (fallback colour lands in
+        // the right quadrant).
+        let coords: Vec<(u32, u32)> = (0..8).map(|i| (i, 0)).collect();
+        let got = fetch_chunks_concurrent(&coords, 4, |i| async move {
+            if i == 3 { None } else { Some(vec![i as u8]) }
+        })
+        .await;
+        assert_eq!(got[3], None);
+        assert_eq!(got[7].as_ref().unwrap()[0], 7);
     }
 
     #[tokio::test]

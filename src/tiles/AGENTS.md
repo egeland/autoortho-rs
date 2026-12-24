@@ -19,7 +19,7 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
 - `rate_limiter.rs` — Per-provider rate limiting
 - `apple_token.rs` — Apple Maps token handling
 - `tile_cache.rs` — tile cache: memory LRU + optional `DdsCache` disk backend + upserving
-- `tile_generator.rs` — Tile generation pipeline
+- `tile_generator.rs` — Tile generation pipeline. Chunk fetch is bounded-concurrent (`fetch_chunks_concurrent`, 8 in flight, bead-0x4); results must stay in INDEX order (`buffered`, never `buffer_unordered` — completion order would paste imagery into the wrong tile quadrant).
 - `tile_resolution.rs` — Tile resolution orchestrator
 - `healer.rs` — background re-generation of incomplete disk-cached tiles + re-materialization of healed files into installed packs
 - `assembly_pipeline.rs` — `AssemblyPipeline` service trait wrapper
