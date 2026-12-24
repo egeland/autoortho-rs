@@ -20,6 +20,10 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
   Path contract locked to `tiles::dds_path::DdsPathParser`; DDS bytes validated
   by `validate_dds`. CLI: `autoortho
   prepare`. Phase-3 streamer service (`autoortho stream`) reuses this module.
+  GEOMETRY CONTRACT (bead-846): a `.ter R_C_BI<Z>` is the NW CORNER of a
+  16×16 block of provider tiles at zoom Z (`PACK_BLOCK = 16`,
+  `pack_tile_bounds()`); `tile_overlaps_box` and streamer `tile_center` use
+  the full block extent — never single-tile bounds (16× too small, ~1 km off).
 - `packs_ini.rs` — Parse `packs.ini` configuration
 - `paths.rs` — `mount_dir()`, scenery path resolution
 - `simheaven.rs` — SimHeaven X-World integration

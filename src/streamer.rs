@@ -221,12 +221,9 @@ impl WorkQueue {
 }
 
 fn tile_center(tile: &PackTile) -> (f64, f64) {
-    let coord = crate::tiles::coords::TileCoord {
-        row: tile.row,
-        col: tile.col,
-        zoom: tile.zoom,
-    };
-    match coord.bounds() {
+    // Block centre, not corner-tile centre: the .ter name is the NW corner
+    // of a 16×16 provider-tile block (see materialize::pack_tile_bounds).
+    match crate::scenery::materialize::pack_tile_bounds(tile) {
         Ok((north, west, south, east)) => ((north + south) / 2.0, (west + east) / 2.0),
         Err(_) => (f64::MAX, f64::MAX),
     }
@@ -964,27 +961,29 @@ mod tests {
     #[test]
     fn work_queue_orders_nearest_first_and_reports_status() {
         let dir = temp_dir("queue");
-        make_pack(&dir, &["3_1_BI16.ter", "3_2_BI16.ter", "3_3_BI16.ter"]);
+        // Blocks are 16 tiles wide (NW-corner numbering): space them 16 apart
+        // so their coverages don't overlap.
+        make_pack(&dir, &["3_1_BI16.ter", "3_17_BI16.ter", "3_33_BI16.ter"]);
         let packs = load_packs(&[dir.clone()]).unwrap();
-        let b = crate::tiles::coords::TileCoord {
+        let b = crate::scenery::materialize::pack_tile_bounds(&PackTile {
             row: 3,
-            col: 2,
+            col: 17,
             zoom: 16,
-        }
-        .bounds()
+        })
         .unwrap();
+        // (north, west, south, east) -> centre
         let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
 
         let path = path_ahead(center.0, center.1, 90.0, 50.0);
         let q = WorkQueue::new(&packs, center, &path, 5.0);
         assert_eq!(q.total(), 3);
-        // Nearest tile is the middle one (3_2).
+        // Nearest tile is the middle one (3_17).
         let next = q.next_in_ready_zone().expect("something in ready zone");
         assert_eq!(
             next.1,
             PackTile {
                 row: 3,
-                col: 2,
+                col: 17,
                 zoom: 16
             }
         );
@@ -1314,6 +1313,21 @@ mod tests {
         shutdown_tx.send(true).unwrap();
         let _ = worker.await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tile_center_is_block_centre_not_corner_tile_centre() {
+        // .ter numbering is the NW corner of a 16x16 block; its centre is
+        // 8 provider tiles south-east of the corner. The pack's own
+        // LOAD_CENTER for 157376_241152_BI18 is -33.95247 151.18286.
+        let t = PackTile {
+            row: 157376,
+            col: 241152,
+            zoom: 18,
+        };
+        let (lat, lon) = tile_center(&t);
+        assert!((lat - (-33.95247)).abs() < 0.005, "lat {lat}");
+        assert!((lon - 151.18286).abs() < 0.005, "lon {lon}");
     }
 
     #[test]

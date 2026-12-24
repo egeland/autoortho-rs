@@ -18,7 +18,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::config::RateLimitConfig;
-use crate::tiles::coords::TileCoord;
 use crate::tiles::fetcher::TileFetcher;
 use crate::tiles::provider::ProviderFactory;
 use crate::tiles::tile_cache::TileCache;
@@ -312,16 +311,38 @@ pub fn pack_tiles(pack_root: &Path) -> io::Result<Vec<PackTile>> {
 /// Geographic box: (south, west, north, east) in degrees.
 pub type LatLonBox = (f64, f64, f64, f64);
 
-/// Does this pack tile's coverage overlap the box? Uses the tile's Web
-/// Mercator bounds; lon wrap-around is not handled (ortho packs are regional,
-/// boxes never straddle the antimeridian in practice).
+/// Number of provider tiles per side of a pack `.ter` block.
+/// Ortho4XP convention: the `.ter` name is the NW CORNER of a 16×16 block
+/// of provider tiles at the tile's zoom (proven by pack LOAD_CENTER values,
+/// e.g. 157376_241152_BI18 → centre -33.95247 151.18286 = the block middle).
+pub const PACK_BLOCK: u32 = 16;
+
+/// Geographic bounds (north, west, south, east) of a pack tile's FULL block
+/// coverage: `[row, row+PACK_BLOCK) × [col, col+PACK_BLOCK)` at the tile's
+/// zoom, with (row, col) as the NW corner. NOT a single provider tile —
+/// that would be 16× too small and ~1 km off (the old bug).
+pub fn pack_tile_bounds(
+    tile: &PackTile,
+) -> Result<(f64, f64, f64, f64), crate::tiles::coords::CoordError> {
+    use std::f64::consts::PI;
+    if tile.zoom > 28 {
+        return Err(crate::tiles::coords::CoordError::InvalidZoom(tile.zoom));
+    }
+    let n = 2_f64.powi(tile.zoom as i32);
+    let lat_of = |y: f64| ((PI * (1.0 - 2.0 * y)).sinh().atan()).to_degrees();
+    let north = lat_of(tile.row as f64 / n);
+    let south = lat_of((tile.row + PACK_BLOCK) as f64 / n);
+    let west = tile.col as f64 / n * 360.0 - 180.0;
+    let east = (tile.col + PACK_BLOCK) as f64 / n * 360.0 - 180.0;
+    Ok((north, west, south, east))
+}
+
+/// Does this pack tile's coverage overlap the box? Uses the tile's FULL
+/// 16×16-block Web Mercator bounds; lon wrap-around is not handled
+/// (ortho packs are regional, boxes never straddle the antimeridian in
+/// practice).
 pub fn tile_overlaps_box(tile: &PackTile, bbox: &LatLonBox) -> bool {
-    let coord = TileCoord {
-        row: tile.row,
-        col: tile.col,
-        zoom: tile.zoom,
-    };
-    let Ok((north, west, south, east)) = coord.bounds() else {
+    let Ok((north, west, south, east)) = pack_tile_bounds(tile) else {
         return false;
     };
     let (b_south, b_west, b_north, b_east) = *bbox;
@@ -605,6 +626,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tiles::coords::TileCoord;
     use crate::tiles::dds_path::DdsPathParser;
     use std::sync::{Arc, Mutex};
 
@@ -962,24 +984,64 @@ mod tests {
     // -----------------------------------------------------------------------
 
     #[test]
-    fn tile_overlaps_box_matches_tile_bounds() {
-        // Sydney tile 39325_60294 at zoom 16 (from the live proof run).
+    fn pack_tile_bounds_spans_16x16_block_with_nw_corner_numbering() {
+        // YSSY block from the live pack: terrain/157376_241152_BI18.ter carries
+        // LOAD_CENTER -33.95247 151.18286 (block centre). The .ter name is the
+        // NW CORNER of a 16x16 block of provider tiles at the tile's zoom
+        // (Ortho4XP convention, confirmed by the pack file itself).
+        let t = PackTile {
+            row: 157376,
+            col: 241152,
+            zoom: 18,
+        };
+        let (n, w, s, e) = pack_tile_bounds(&t).expect("bounds");
+        // Block centre must match the pack's LOAD_CENTER within ~0.005 deg.
+        assert!(
+            ((n + s) / 2.0 - (-33.95247)).abs() < 0.005,
+            "lat centre {n}/{s}"
+        );
+        assert!(
+            ((w + e) / 2.0 - 151.18286).abs() < 0.005,
+            "lon centre {w}/{e}"
+        );
+        // Block is ~2 km wide (16 x ~127 m at this latitude): 0.015-0.025 deg.
+        let dlat = n - s;
+        assert!(dlat > 0.015 && dlat < 0.025, "block dlat {dlat}");
+    }
+
+    #[test]
+    fn tile_overlaps_box_uses_block_extent_not_single_tile() {
+        // A point ~1 km SE of the corner is inside the block but NOT inside the
+        // single corner tile — single-tile bounds would wrongly say no overlap.
+        let t = PackTile {
+            row: 157376,
+            col: 241152,
+            zoom: 18,
+        };
+        // YSSY runway threshold area, inside the block, ~1 km from the corner tile.
+        assert!(
+            tile_overlaps_box(&t, &(-33.955, 151.185, -33.954, 151.186)),
+            "runway-area box must overlap the block that covers it"
+        );
+        // A block 16 tiles south-east must NOT overlap.
+        assert!(!tile_overlaps_box(&t, &(-33.97, 151.21, -33.96, 151.22)));
+    }
+
+    #[test]
+    fn tile_overlaps_box_matches_block_bounds() {
+        // Sydney block 39325_60294 at zoom 16 (from the live proof run).
+        // The .ter covers the FULL 16×16 block with this corner, not one tile.
         let t = PackTile {
             row: 39325,
             col: 60294,
             zoom: 16,
         };
-        let coord = TileCoord {
-            row: t.row,
-            col: t.col,
-            zoom: t.zoom,
-        };
-        let (n, w, s, e) = coord.bounds().expect("bounds");
-        // The tile's own bounds (as a box) must overlap it.
+        let (n, w, s, e) = pack_tile_bounds(&t).expect("bounds");
+        // The block's own bounds (as a box) must overlap it.
         assert!(tile_overlaps_box(&t, &(s, w, n, e)));
         // A box on the other side of the planet must not.
         assert!(!tile_overlaps_box(&t, &(-50.0, 10.0, -40.0, 20.0)));
-        // Touching an edge only (west == tile east) is no overlap.
+        // Touching the block's east edge only (west == block east) is no overlap.
         assert!(!tile_overlaps_box(&t, &(s, e, n, e + 1.0)));
     }
 
