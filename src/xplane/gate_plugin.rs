@@ -16,7 +16,8 @@
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-/// Canonical deployed file name inside `Resources/plugins/<platform>/`.
+/// Canonical deployed file name inside the plugin container
+/// `Resources/plugins/ao_gate/<platform>/`.
 pub const PLUGIN_FILE: &str = "ao_gate.xpl";
 
 /// Legacy spike name still accepted for detection (pre-graduation deploys).
@@ -35,8 +36,9 @@ pub fn platform_plugin_dir() -> &'static str {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PluginStatus {
-    /// Found in `<xplane>/Resources/plugins/*/`; `legacy` = the pre-graduation
-    /// `ao_spike.xpl` name.
+    /// Found in the container layout `Resources/plugins/<container>/<platform>/`
+    /// (what X-Plane 12 loads), or the legacy flat/`ao_spike.xpl` locations;
+    /// `legacy` = the pre-graduation `ao_spike.xpl` name.
     Installed {
         path: PathBuf,
         legacy: bool,
@@ -71,38 +73,59 @@ impl PluginStatus {
     }
 }
 
-/// Scan `<xplane_path>/Resources/plugins/*/` for the gate plugin.
-/// Canonical `ao_gate.xpl` wins over legacy `ao_spike.xpl`.
+/// Scan `<xplane_path>/Resources/plugins/` for the gate plugin.
+///
+/// X-Plane 12 loads the container layout
+/// `plugins/<container>/<platform>/ao_gate.xpl` (e.g. `ao_gate/win_x64/`).
+/// The flat `plugins/<platform>/ao_gate.xpl` was the original bead-bdn
+/// install target but XP12 never loads from it (bead-alr) — reported only
+/// when no container plugin exists. Legacy `ao_spike.xpl` is detected in
+/// both layouts. Precedence: container > flat canonical > legacy.
 pub fn status(xplane_path: &str) -> PluginStatus {
     let root = Path::new(xplane_path).join("Resources").join("plugins");
     let Ok(entries) = std::fs::read_dir(&root) else {
         return PluginStatus::Missing;
     };
+    let platform = platform_plugin_dir();
 
-    let mut legacy_found: Option<PathBuf> = None;
+    let mut container: Option<PathBuf> = None;
+    let mut flat: Option<PathBuf> = None;
+    let mut legacy: Option<PathBuf> = None;
+
     for entry in entries.flatten() {
-        if !entry.path().is_dir() {
+        let dir = entry.path();
+        if !dir.is_dir() {
             continue;
         }
-        let canonical = entry.path().join(PLUGIN_FILE);
-        if canonical.is_file() {
-            return PluginStatus::Installed {
-                path: canonical,
-                legacy: false,
-            };
+        let canonical_container = dir.join(platform).join(PLUGIN_FILE);
+        if canonical_container.is_file() && container.is_none() {
+            container = Some(canonical_container);
         }
-        if legacy_found.is_none() {
-            let legacy = entry.path().join(LEGACY_PLUGIN_FILE);
-            if legacy.is_file() {
-                legacy_found = Some(legacy);
+        let canonical_flat = dir.join(PLUGIN_FILE);
+        if canonical_flat.is_file() && flat.is_none() {
+            flat = Some(canonical_flat);
+        }
+        if legacy.is_none() {
+            let legacy_container = dir.join(platform).join(LEGACY_PLUGIN_FILE);
+            if legacy_container.is_file() {
+                legacy = Some(legacy_container);
+            } else {
+                let legacy_flat = dir.join(LEGACY_PLUGIN_FILE);
+                if legacy_flat.is_file() {
+                    legacy = Some(legacy_flat);
+                }
             }
         }
     }
 
-    match legacy_found {
-        Some(path) => PluginStatus::Installed { path, legacy: true },
-        None => PluginStatus::Missing,
-    }
+    container
+        .or(flat)
+        .map(|path| PluginStatus::Installed {
+            path,
+            legacy: false,
+        })
+        .or_else(|| legacy.map(|path| PluginStatus::Installed { path, legacy: true }))
+        .unwrap_or(PluginStatus::Missing)
 }
 
 #[derive(Debug, Error)]
@@ -117,8 +140,10 @@ pub enum PluginInstallError {
     Io(#[from] std::io::Error),
 }
 
-/// Copy `source` to `<xplane_path>/Resources/plugins/<platform>/ao_gate.xpl`,
-/// creating directories as needed. Overwrites an existing plugin.
+/// Copy `source` to the container layout
+/// `<xplane_path>/Resources/plugins/ao_gate/<platform>/ao_gate.xpl` — the
+/// location X-Plane 12 actually loads from (bead-alr). Creates directories
+/// as needed. Overwrites an existing plugin.
 pub fn install(xplane_path: &str, source: &Path) -> Result<PathBuf, PluginInstallError> {
     if xplane_path.is_empty() {
         return Err(PluginInstallError::NoXplanePath);
@@ -133,6 +158,7 @@ pub fn install(xplane_path: &str, source: &Path) -> Result<PathBuf, PluginInstal
     let dir = Path::new(xplane_path)
         .join("Resources")
         .join("plugins")
+        .join("ao_gate")
         .join(platform_plugin_dir());
     std::fs::create_dir_all(&dir)?;
     let dest = dir.join(PLUGIN_FILE);
@@ -163,6 +189,30 @@ mod tests {
     #[test]
     fn test_status_finds_canonical_plugin() {
         let (tmp, plugin) = xplane_with_plugin("mac_x64", PLUGIN_FILE);
+        assert_eq!(
+            status(tmp.path().to_str().unwrap()),
+            PluginStatus::Installed {
+                path: plugin,
+                legacy: false
+            }
+        );
+    }
+
+    #[test]
+    fn test_status_finds_container_layout() {
+        // X-Plane 12 loads plugins/<container>/<platform>/<file>. The flat
+        // plugins/<platform>/<file> location is never loaded (bead-alr),
+        // so detection must see the container layout.
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp
+            .path()
+            .join("Resources")
+            .join("plugins")
+            .join("ao_gate")
+            .join(platform_plugin_dir());
+        std::fs::create_dir_all(&dir).unwrap();
+        let plugin = dir.join(PLUGIN_FILE);
+        std::fs::write(&plugin, b"fake plugin").unwrap();
         assert_eq!(
             status(tmp.path().to_str().unwrap()),
             PluginStatus::Installed {
@@ -213,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn test_install_copies_into_platform_dir() {
+    fn test_install_copies_into_container_layout() {
         let tmp = TempDir::new().unwrap();
         let xplane = tmp.path().join("X-Plane 12");
         let source = tmp.path().join("built.xpl");
@@ -226,6 +276,7 @@ mod tests {
             xplane
                 .join("Resources")
                 .join("plugins")
+                .join("ao_gate")
                 .join(platform_plugin_dir())
                 .join(PLUGIN_FILE)
         );
@@ -240,6 +291,7 @@ mod tests {
         let dir = xplane
             .join("Resources")
             .join("plugins")
+            .join("ao_gate")
             .join(platform_plugin_dir());
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(PLUGIN_FILE), b"old").unwrap();
