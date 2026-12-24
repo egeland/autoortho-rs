@@ -41,6 +41,17 @@ See the DOX section below for more about the structure.
 
 NOTE: local development happens on a MacOS machine, and some features for other platforms are gated, and won't run on Mac. Do not assume that a clean `clippy build` on Mac means Windows will also build. This needs CI testing to confirm.
 
+### Windows PC (ao-pc) Deploy
+
+To build, test, and deploy on the Windows PC use `tools/deploy-pc.ps1` — do NOT hand-copy binaries. Sync the repo first, then run the script on the PC:
+
+```bash
+COPYFILE_DISABLE=1 tar cz --exclude ./target --exclude ./.git --exclude ./.jj . | ssh ao-pc "tar xzf - -C D:/src/autoortho-rs"
+ssh ao-pc "powershell -ExecutionPolicy Bypass -File D:\src\autoortho-rs\tools\deploy-pc.ps1"
+```
+
+The script builds + tests + installs both artifacts and encodes the Windows deploy contract: plugin container layout (`Resources\plugins\ao_gate\win_x64\ao_gate.xpl` — XP12 never loads a flat `win_x64\` copy), X-Plane/app lock checks, MD5 verification (never string-scan the binary for names/signatures — the compiler folds short literals into immediates), legacy artifact backup, and the PS 5.1 cargo-stderr trap. See the script header for the full contract.
+
 ## Common Commands
 
 | Task | Command |

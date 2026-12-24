@@ -2,7 +2,8 @@
 
 ## Purpose
 
-Prototype and helper crates outside the shipped binary. PROTOTYPE crates are
+Prototype and helper crates outside the shipped binary. Also hosts dev/deploy
+scripting for the shipped product (`deploy-pc.ps1`). PROTOTYPE crates are
 spike-grade: keep scope small, mark clearly, delete or graduate via an ADR
 phase — do not wire them into production code paths.
 
@@ -17,6 +18,12 @@ phase — do not wire them into production code paths.
   loop + PLANE_LOADED hold). Releases ship `ao_gate-<platform>.xpl`.
   See its README.
 - `xplane-simulator/` — Tile DDS generator for benchmarks/test environments.
+- `deploy-pc.ps1` — Windows PC (ao-pc) build/test/deploy script for the app +
+  gate plugin. Owns the deploy contract: plugin container layout
+  (`Resources\plugins\ao_gate\win_x64\ao_gate.xpl`), X-Plane/app lock checks,
+  MD5 verification, legacy artifact backup, PS 5.1 cargo-stderr trap.
+  Not a crate — plain dev tooling; invoked per root AGENTS.md "Windows PC
+  (ao-pc) Deploy".
 
 ## Local Contracts
 
