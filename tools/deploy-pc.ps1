@@ -74,14 +74,24 @@ if ($appRunning) {
 
 # --- build ---------------------------------------------------------------
 Write-Host '== build =='
-cargo build --release
-if ($LASTEXITCODE -ne 0) { Fail 'cargo build failed' }
+# PS 5.1 turns cargo's stderr (compile progress) into terminating
+# NativeCommandErrors when the script's output is redirected. Merge stderr into
+# stdout as plain text and check $LASTEXITCODE instead of relying on the error
+# preference.
+$ErrorActionPreference = 'Continue'
+cargo build --release 2>&1 | ForEach-Object { $_.ToString() }
+$code = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($code -ne 0) { Fail 'cargo build failed' }
 
 # --- test ----------------------------------------------------------------
 if (-not $SkipTests) {
     Write-Host '== test =='
-    cargo test --all-features
-    if ($LASTEXITCODE -ne 0) { Fail 'cargo test failed' }
+    $ErrorActionPreference = 'Continue'
+    cargo test --all-features 2>&1 | ForEach-Object { $_.ToString() }
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($code -ne 0) { Fail 'cargo test failed' }
 }
 
 # --- artifacts -----------------------------------------------------------

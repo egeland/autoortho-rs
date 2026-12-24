@@ -23,6 +23,7 @@ pub fn http_client() -> &'static reqwest::Client {
     HTTP_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .tcp_keepalive(std::time::Duration::from_secs(60))
+            .timeout(FETCH_TIMEOUT)
             .build()
             .expect("failed to build HTTP client")
     })
@@ -35,6 +36,7 @@ pub fn google_http_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .user_agent(CHROME_USER_AGENT)
             .tcp_keepalive(std::time::Duration::from_secs(60))
+            .timeout(FETCH_TIMEOUT)
             .build()
             .expect("failed to build Google HTTP client")
     })
@@ -204,26 +206,52 @@ fn validate_image_response(data: &[u8]) -> Result<(), TileProviderError> {
 }
 
 /// Fetch URL and validate that the response is image data.
+/// Per-request fetch timeout. Tiles are small; a well-behaved provider
+/// responds in a few seconds. This bounds how long a black-holing server
+/// (e.g. Google throttling bulk downloads, bead-u8u) can stall the
+/// materialization worker: on expiry the fetch returns `Err`, which
+/// FailoverProvider counts as a failure and routes to the backup chain.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 async fn fetch_image(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, TileProviderError> {
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| TileProviderError::NetworkError(e.to_string()))?;
+    fetch_image_with_timeout(client, url, FETCH_TIMEOUT).await
+}
 
-    let status = response.status();
-    if !status.is_success() {
-        return Err(TileProviderError::NetworkError(format!("HTTP {}", status)));
+/// `fetch_image` with an explicit timeout. The seam tests use to exercise the
+/// hang path without waiting for the production constant.
+async fn fetch_image_with_timeout(
+    client: &reqwest::Client,
+    url: &str,
+    timeout: std::time::Duration,
+) -> Result<Vec<u8>, TileProviderError> {
+    let fetch = async {
+        let response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| TileProviderError::NetworkError(e.to_string()))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            Err(TileProviderError::NetworkError(format!("HTTP {}", status)))
+        } else {
+            let bytes = response
+                .bytes()
+                .await
+                .map(|b| b.to_vec())
+                .map_err(|e| TileProviderError::NetworkError(e.to_string()))?;
+            validate_image_response(&bytes)?;
+            Ok(bytes)
+        }
+    };
+
+    match tokio::time::timeout(timeout, fetch).await {
+        Ok(result) => result,
+        Err(_elapsed) => Err(TileProviderError::NetworkError(format!(
+            "fetch timeout after {}s",
+            timeout.as_secs()
+        ))),
     }
-
-    let bytes = response
-        .bytes()
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|e| TileProviderError::NetworkError(e.to_string()))?;
-
-    validate_image_response(&bytes)?;
-    Ok(bytes)
 }
 
 /// Test if a provider has coverage at the given coordinates.
@@ -1138,6 +1166,47 @@ mod tests {
         assert!(provider_tos_warning("ARC").is_none());
         assert!(provider_tos_warning("BI").is_none());
         assert!(provider_tos_warning("").is_none());
+    }
+
+    /// bead-u8u: a provider that accepts the connection but never responds
+    /// (black-holing, e.g. Google throttling bulk download) must not stall the
+    /// fetch forever. fetch_image_with_timeout returns Err(timeout) within the
+    /// bound so FailoverProvider can route to the backup chain.
+    #[tokio::test]
+    async fn test_fetch_image_times_out_on_hanging_server() {
+        // Server that accepts and holds the connection open without ever
+        // writing a response.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                if let Ok((socket, _peer)) = listener.accept().await {
+                    held.push(socket); // hold open, never respond
+                }
+            }
+        });
+
+        let client = reqwest::Client::builder().build().unwrap();
+        let url = format!("http://{}/tile.jpg", addr);
+
+        // Outer 5s bound proves fetch_image_with_timeout RETURNED rather than
+        // hanging; the inner 300ms timeout must produce the Err.
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            fetch_image_with_timeout(&client, &url, std::time::Duration::from_millis(300)),
+        )
+        .await;
+
+        match result {
+            Ok(Err(TileProviderError::NetworkError(msg))) => {
+                assert!(
+                    msg.contains("timeout"),
+                    "expected timeout error, got: {msg}"
+                );
+            }
+            other => panic!("expected Err(timeout), got: {other:?}"),
+        }
     }
 
     #[test]

@@ -62,6 +62,13 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
   `ProviderFactory::create_failover` (GUI fetcher, `production_source`, route
   prefetch, CLI/dev tile tests). Decision record:
   `docs/adr/provider-failover-chain.md`; evidence: `docs/provider-failover-research.md`
+- Provider fetches are bounded (bead-u8u): `fetch_image` wraps the HTTP call in
+  `tokio::time::timeout` (`FETCH_TIMEOUT` = 15 s; the shared reqwest clients also
+  set `.timeout()`). A black-holing provider (e.g. Google throttling bulk
+  download) yields `NetworkError("fetch timeout…")` instead of hanging, so
+  FailoverProvider counts it as a failure and one dead provider can no longer
+  stall the streamer worker forever. Maps to `NetworkError` (not a new variant)
+  to reuse the existing failover classification
 - Failover health is observable (bead-1wm): `FailoverProvider::health()` returns
   a `ProviderHealth` snapshot (primary id, demoted + remaining window, budget
   counters); the `TileProvider::provider_health()` trait default is None, so
@@ -97,7 +104,8 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
 - `chunk.rs` tests: state machine incl. Error→Fetching re-fetch
 - `provider.rs` failover tests: chain ids (skip primary, never GO2), demote on
   consecutive failures and on 429, NotFound routed to chain without demoting,
-  probe→restore, chain-exhausted error, healthy primary untouched chain
+  probe→restore, chain-exhausted error, healthy primary untouched chain; fetch
+  timeout on a hanging server returns `Err` within bound (bead-u8u)
 - `route_aware_path` tests (streamer.rs): no-plan == straight, off-route falls
   back, on-route bends with the turn, bounded to the ~90 s horizon
 
