@@ -24,6 +24,10 @@ phase — do not wire them into production code paths.
   MD5 verification, legacy artifact backup, PS 5.1 cargo-stderr trap.
   Not a crate — plain dev tooling; invoked per root AGENTS.md "Windows PC
   (ao-pc) Deploy".
+- `refresh-airports.sh` — regenerates `data/airports_icao.csv` (bundled ICAO
+  lookup, embedded via `include_str!` at compile time — never auto-refreshes)
+  from OurAirports. Manual: run, review diff, commit. Filters junk/sentinel
+  rows (XXXX, pole fakes).
 
 ## Local Contracts
 
