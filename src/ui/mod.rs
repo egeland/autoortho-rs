@@ -822,12 +822,16 @@ impl AutoOrthoApp {
         // bead-ih9: prefetch cost estimate (route OR airport) shows here,
         // globally — previously it only rendered inside the Dashboard's
         // Flight Plan section and users did not see it after clicking
-        // "Prefetch airport area".
+        // "Prefetch airport area". Same for the progress/status line
+        // (bead-p5y live test: "Pre-caching 4/16" was below the fold).
         if let Some(ref est) = self.state.prefetch.pending_estimate {
             layout = layout.push(screens::dashboard::prefetch_confirm_dialog(
                 est,
                 self.state.prefetch.pending_estimate_warning.clone(),
             ));
+        }
+        if let Some(line) = screens::dashboard::prefetch_status_line(&self.state) {
+            layout = layout.push(line);
         }
         layout
             .push(rule::horizontal(1))

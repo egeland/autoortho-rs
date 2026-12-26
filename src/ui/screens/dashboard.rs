@@ -46,6 +46,39 @@ pub(crate) fn prefetch_confirm_dialog(
     .into()
 }
 
+/// Global prefetch progress / status line (bead-p5y). Rendered above the
+/// screen in the app layout — the old in-section placement sat below the
+/// fold and the prefetch looked dead after Confirm. Pure text + color so
+/// it is testable without iced.
+pub fn prefetch_status_text(state: &AppState) -> Option<(String, iced::Color)> {
+    if state.prefetch.running {
+        let text = if state.prefetch.total > 0 {
+            format!(
+                "{} Pre-caching tiles: {}/{}",
+                ICON_MAP, state.prefetch.completed, state.prefetch.total
+            )
+        } else {
+            format!("{} Pre-caching tiles…", ICON_MAP)
+        };
+        Some((text, iced::Color::from_rgb(0.0, 0.6, 0.0)))
+    } else if let Some(ref status) = state.prefetch.status {
+        let color =
+            if status.to_lowercase().contains("error") || status.to_lowercase().contains("fail") {
+                iced::Color::from_rgb(0.8, 0.1, 0.1)
+            } else {
+                iced::Color::from_rgb(0.0, 0.6, 0.0)
+            };
+        Some((format!("{} {}", ICON_MAP, status), color))
+    } else {
+        None
+    }
+}
+
+/// Element wrapper for the global layout (ui/mod.rs).
+pub fn prefetch_status_line(state: &AppState) -> Option<Element<'_, Message>> {
+    prefetch_status_text(state).map(|(label, color)| text(label).size(13).color(color).into())
+}
+
 /// Main dashboard screen — real-time status and controls
 pub fn view(state: &AppState) -> Element<'_, Message> {
     let title = text("Dashboard").size(28);
@@ -353,11 +386,11 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             section = section.push(btn_row);
 
             // bead-iut: prefetch is optional while streaming — the streamer
-            // materializes route tiles itself and both share the disk cache.
+            // materializes route tiles itself as you fly.
             section = section.push(
                 text(
                     "Prefetch is optional while streaming: the streamer materializes tiles \
-                     along your route itself; both share the same disk cache.",
+                     along your route itself as you fly.",
                 )
                 .size(12)
                 .color(iced::Color::from_rgb(0.5, 0.5, 0.5)),
@@ -368,37 +401,8 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
             // no matter which button staged it (Prefetch Route, Prefetch
             // airport area — bead-ih9 users did not scroll to find it).
 
-            // Prefetch progress / status
-            if state.prefetch.running {
-                let progress_text = if state.prefetch.total > 0 {
-                    format!(
-                        "{} Pre-caching tiles: {}/{}",
-                        ICON_MAP, state.prefetch.completed, state.prefetch.total
-                    )
-                } else {
-                    format!("{} Pre-caching route tiles…", ICON_MAP)
-                };
-                section = section.push(
-                    text(progress_text)
-                        .size(13)
-                        .color(iced::Color::from_rgb(0.0, 0.6, 0.0)),
-                );
-            } else if let Some(ref status) = state.prefetch.status {
-                let color = if status.to_lowercase().contains("error")
-                    || status.to_lowercase().contains("fail")
-                {
-                    iced::Color::from_rgb(0.8, 0.1, 0.1)
-                } else if status.contains("cache 90") {
-                    iced::Color::from_rgb(0.9, 0.6, 0.1)
-                } else {
-                    iced::Color::from_rgb(0.0, 0.6, 0.0)
-                };
-                section = section.push(
-                    text(format!("{} {}", ICON_MAP, status))
-                        .size(13)
-                        .color(color),
-                );
-            }
+            // Prefetch progress / status renders GLOBALLY (ui/mod.rs
+            // layout, above the screen) — see prefetch_status_line.
         }
 
         if let Some(ref summary) = state.simbrief.route_summary {
@@ -1191,5 +1195,34 @@ mod tests {
             health: std::sync::Arc::new(parking_lot::Mutex::new(None)),
         });
         let _ = super::view(&state);
+    }
+
+    #[test]
+    fn prefetch_status_line_shows_progress_and_status() {
+        // bead-p5y: the progress line renders globally so a running
+        // prefetch is visible without scrolling (live-test finding).
+        use crate::ui::state::AppState;
+        let mut state = AppState::new();
+        assert!(super::prefetch_status_text(&state).is_none());
+
+        state.prefetch.running = true;
+        state.prefetch.completed = 4;
+        state.prefetch.total = 16;
+        let (text, _) = super::prefetch_status_text(&state).expect("running line");
+        assert!(text.contains("4/16"), "progress counts: {text}");
+
+        state.prefetch.running = false;
+        state.prefetch.status = Some("Prefetched 16/16 tiles".to_string());
+        let (text, color) = super::prefetch_status_text(&state).expect("status line");
+        assert!(text.contains("16/16"), "completion status: {text}");
+        assert_ne!(color, iced::Color::from_rgb(0.8, 0.1, 0.1), "not an error");
+
+        state.prefetch.status = Some("Error: provider down".to_string());
+        let (_, color) = super::prefetch_status_text(&state).expect("error line");
+        assert_eq!(
+            color,
+            iced::Color::from_rgb(0.8, 0.1, 0.1),
+            "errors are red"
+        );
     }
 }
