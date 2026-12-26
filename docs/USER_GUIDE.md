@@ -55,6 +55,10 @@ This guide covers how to use AutoOrtho after installation. For installation inst
      **Prefetch Route** to pre-build tiles along your filed route
      (a cost-estimate dialog shows tiles/GB/ETA first; prefetched tiles
      are shared with the streamer and never re-downloaded).
+   - Starting from a specific airport without a route? On the Dashboard's
+     **Flight readiness** section, enter the ICAO code (e.g. `YSSY`) and
+     click **Prefetch airport area** to pre-build imagery around it
+     (offline code lookup; same cost-estimate dialog first).
 
 6. **Fly.** Load a flight in X-Plane. If the gate plugin is installed and
    the streamer is running, X-Plane waits until the ground around the
@@ -336,6 +340,8 @@ Commands:
                     pack so X-Plane loads real scenery from files on disk
                     (--pack <ROOT> --lat <DEG> --lon <DEG> [--radius_km 5]
                      [--provider ARC] [--placeholder-fill] [--cover-pack])
+                    or --airport <ICAO> (e.g. YSSY) instead of --lat/--lon;
+                    the code resolves via a bundled offline table
   scenery-install   Download + install a scenery region (or selected packages)
                     and link it into X-Plane for the real-files backend
                     (--region na [--package z_na_08.zip]... --xplane <PATH>)

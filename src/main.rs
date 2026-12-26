@@ -96,12 +96,18 @@ enum Commands {
         /// Path to an installed scenery pack root (contains terrain/)
         #[arg(long)]
         pack: PathBuf,
-        /// Center latitude of the flight area (degrees)
+        /// Center latitude of the flight area (degrees).
+        /// Optional when --airport is given (code resolves to coordinates).
         #[arg(long)]
-        lat: f64,
-        /// Center longitude of the flight area (degrees)
+        lat: Option<f64>,
+        /// Center longitude of the flight area (degrees).
+        /// Optional when --airport is given (code resolves to coordinates).
         #[arg(long)]
-        lon: f64,
+        lon: Option<f64>,
+        /// Departure airport ICAO code (e.g. YSSY); resolves to center
+        /// coordinates via the bundled offline table (bead-ih9).
+        #[arg(long)]
+        airport: Option<String>,
         /// Radius of the flight area in kilometers
         #[arg(long, default_value_t = 5.0)]
         radius_km: f64,
@@ -232,11 +238,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             pack,
             lat,
             lon,
+            airport,
             radius_km,
             provider,
             placeholder_fill,
             cover_pack,
         } => {
+            // bead-ih9: --airport resolves to center coords; explicit
+            // --lat/--lon still work and take precedence.
+            let (lat, lon) = match (lat, lon, airport) {
+                (Some(lat), Some(lon), _) => (lat, lon),
+                (None, None, Some(code)) => autoortho_lib::airports::lookup(&code)
+                    .ok_or_else(|| format!("Unknown airport code: {code}"))?,
+                _ => {
+                    return Err("provide --lat and --lon, or --airport <ICAO>".into());
+                }
+            };
             let rt = tokio::runtime::Runtime::new()?;
             return rt.block_on(run_prepare(
                 &pack,

@@ -120,6 +120,14 @@ pub struct PrefetchState {
     /// Disk-space warning for the pending estimate (bead-v76). Some = the
     /// estimate would exceed free space; shown alongside the confirm dialog.
     pub pending_estimate_warning: Option<String>,
+    /// User-entered departure airport code for airport-area prefetch
+    /// (bead-ih9). Empty = not entered.
+    pub airport_code: String,
+    /// Flight plan staged for the pending estimate (bead-ih9). Route
+    /// prefetch leaves this None and keeps using simbrief.flight_plan;
+    /// airport prefetch stages a synthetic single-fix plan here so the
+    /// confirm dialog can't prefetch the wrong thing.
+    pub pending_plan: Option<crate::xplane::simbrief::FlightPlan>,
 }
 
 impl Default for PrefetchState {
@@ -140,6 +148,8 @@ impl PrefetchState {
             waypoint_status: Vec::new(),
             pending_estimate: None,
             pending_estimate_warning: None,
+            airport_code: String::new(),
+            pending_plan: None,
         }
     }
 

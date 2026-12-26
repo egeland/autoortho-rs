@@ -1,7 +1,7 @@
 use crate::ui::Message;
 use crate::ui::helpers::*;
 use crate::ui::state::{AppState, ServiceStatus};
-use iced::widget::{button, column, container, row, rule, space, text};
+use iced::widget::{button, column, container, row, rule, space, text, text_input};
 use iced::{Element, Fill, Length};
 
 /// bead-5pr: cost-estimate confirm dialog shown before a route prefetch starts.
@@ -233,6 +233,20 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
         text("Flight readiness").size(18),
         rule::horizontal(1),
         prep_btn,
+        // bead-ih9: departure-airport prefetch — code in, imagery around
+        // the airport pre-built before/at flight setup.
+        row![
+            text("Airport:").width(Length::Fixed(70.0)),
+            text_input("YSSY", &state.prefetch.airport_code)
+                .on_input(Message::SetPrefetchAirportCode)
+                .padding([4, 8])
+                .width(Length::Fixed(90.0)),
+            button(text("Prefetch airport area").size(13))
+                .padding([4, 12])
+                .on_press(Message::PrefetchAirport),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center),
     ]
     .spacing(6);
     for item in &readiness {

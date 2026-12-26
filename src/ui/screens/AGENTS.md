@@ -27,6 +27,10 @@ Each file implements one screen's `view()` and associated message handling:
   packs / plugin / services / streamer / gate-ready / position feed →
   Ready/Action/Waiting) with a "Prepare for flight" button that batches
   start-services + start-streamer (`handle_prepare_for_flight`, bead-iut),
+  an airport-code input + "Prefetch airport area" button (bead-ih9:
+  `airports::lookup` offline ICAO table → synthetic single-fix plan →
+  staged in `prefetch.pending_plan` so confirm runs THAT plan, not the
+  SimBrief route),
   and a Health panel (`health_panel_rows` + `doctor_summary_lines` pure
   functions: X-Plane / provider failover / gate state + "Run health
   check" reusing doctor::run, bead-1no).

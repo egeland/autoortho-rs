@@ -213,6 +213,9 @@ pub enum Message {
     // Route prefetch
     PrefetchRoute,
     ConfirmPrefetchStart,
+    // Departure-airport prefetch (bead-ih9)
+    SetPrefetchAirportCode(String),
+    PrefetchAirport,
     CancelPrefetchStart,
     // Destructive-op confirmation (bead-v76)
     ConfirmDestructive,
@@ -410,6 +413,10 @@ impl AutoOrthoApp {
             Message::SimbriefFailed(err) => handlers::handle_simbrief_failed(self, err),
             Message::ToggleSimbriefDetails => handlers::handle_toggle_simbrief_details(self),
             Message::PrefetchRoute => return handlers::handle_prefetch_route(self),
+            Message::SetPrefetchAirportCode(code) => {
+                handlers::set_prefetch_airport_code(&mut self.state, code);
+            }
+            Message::PrefetchAirport => return handlers::handle_prefetch_airport(self),
             Message::ConfirmPrefetchStart => {
                 return handlers::handle_confirm_prefetch_start(self);
             }
@@ -1617,6 +1624,63 @@ mod tests {
             !app.state.prefetch.running,
             "must not start until confirmed"
         );
+    }
+
+    #[test]
+    fn test_prefetch_airport_stages_estimate_from_known_code() {
+        // bead-ih9: user-entered ICAO code -> synthetic single-fix plan ->
+        // same estimate/confirm flow as route prefetch.
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state.config.flight.prefetch_auto_start = false;
+        let _ = app.update(Message::SetPrefetchAirportCode("YSSY".to_string()));
+        let _ = app.update(Message::PrefetchAirport);
+        assert!(
+            app.state.prefetch.pending_estimate.is_some(),
+            "known airport stages the cost estimate"
+        );
+        let plan = app
+            .state
+            .prefetch
+            .pending_plan
+            .as_ref()
+            .expect("pending plan staged");
+        assert_eq!(plan.fixes.len(), 1);
+        assert_eq!(plan.fixes[0].ident, "YSSY");
+        assert!(
+            !app.state.prefetch.running,
+            "must not start until confirmed"
+        );
+    }
+
+    #[test]
+    fn test_prefetch_airport_unknown_code_sets_status_error() {
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        let _ = app.update(Message::SetPrefetchAirportCode("ZZZZ".to_string()));
+        let _ = app.update(Message::PrefetchAirport);
+        let status = app.state.prefetch.status.unwrap_or_default();
+        assert!(status.contains("ZZZZ"), "error names the code: {status}");
+        assert!(app.state.prefetch.pending_estimate.is_none());
+    }
+
+    #[test]
+    fn test_prefetch_confirm_uses_pending_airport_plan() {
+        // The confirm dialog must prefetch the STAGED airport plan, not a
+        // SimBrief route (they are different operations).
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state.prefetch.pending_estimate =
+            Some(crate::ui::prefetch_state::estimate_route_cost(5));
+        let mut plan = test_flight_plan();
+        plan.fixes.truncate(1);
+        app.state.prefetch.pending_plan = Some(plan);
+        let _ = app.update(Message::ConfirmPrefetchStart);
+        assert!(
+            app.state.prefetch.pending_plan.is_none(),
+            "confirm consumes the staged plan"
+        );
+        assert!(app.state.prefetch.running, "confirm starts the prefetch");
     }
 
     #[test]

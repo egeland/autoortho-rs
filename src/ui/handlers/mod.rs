@@ -227,9 +227,10 @@ pub use dev_tools::{
     handle_test_tile_complete, handle_test_tile_failed,
 };
 pub use prefetch::{
-    handle_cancel_prefetch_start, handle_confirm_prefetch_start, handle_prefetch_complete,
-    handle_prefetch_complete_cache_full, handle_prefetch_failed, handle_prefetch_progress,
-    handle_prefetch_route, handle_stop_prefetch,
+    handle_cancel_prefetch_start, handle_confirm_prefetch_start, handle_prefetch_airport,
+    handle_prefetch_complete, handle_prefetch_complete_cache_full, handle_prefetch_failed,
+    handle_prefetch_progress, handle_prefetch_route, handle_stop_prefetch,
+    set_prefetch_airport_code,
 };
 pub use scenery::{
     handle_cancel_download, handle_clean_region_downloads, handle_cover_pack,

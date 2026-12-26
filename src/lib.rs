@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR GPL-3.0
 // Copyright (c) 2026 the AutoOrtho contributors
 
+pub mod airports;
 pub mod altitude_predictor;
 pub mod app_context;
 pub mod config;
