@@ -1311,11 +1311,19 @@ mod tests {
     fn app_view_renders_global_prefetch_estimate() {
         // bead-ih9 fix: the estimate dialog renders in the global layout
         // (mod.rs view), not inside the Dashboard screen — smoke-render it
-        // so the global branch stays exercised.
+        // so the global branch stays exercised. Also render the RUNNING
+        // status row (bar + Stop button, bead-p5y).
         setup_test_runtime();
         let mut app = AutoOrthoApp::new();
         app.state.prefetch.pending_estimate =
             Some(crate::ui::prefetch_state::estimate_route_cost(100));
+        let _ = app.view();
+
+        app.state.prefetch.pending_estimate = None;
+        app.state.prefetch.running = true;
+        app.state.prefetch.total = 16;
+        app.state.prefetch.completed = 6;
+        app.state.prefetch.started = Some(std::time::Instant::now());
         let _ = app.view();
     }
 

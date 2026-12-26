@@ -90,6 +90,7 @@ pub fn handle_prefetch_airport(app: &mut AutoOrthoApp) -> Task<Message> {
 /// auto-start path and the confirm-dialog path (bead-5pr).
 fn start_prefetch(app: &mut AutoOrthoApp, boxes: Vec<LatLonBox>) -> Task<Message> {
     app.state.prefetch.running = true;
+    app.state.prefetch.started = Some(std::time::Instant::now());
     app.state.prefetch.status = None;
     app.state.prefetch.completed = 0;
     app.state.prefetch.total = 0;
@@ -152,7 +153,8 @@ async fn run_pack_prefetch(
     .await;
 
     if cancel.is_cancelled() {
-        return Err("Prefetch cancelled".to_string());
+        // User pressed Stop — a clean outcome, not an error.
+        return Ok("Prefetch cancelled".to_string());
     }
     Ok(format!(
         "Prefetched {}/{} tiles ({} already present, {} failed)",
@@ -195,11 +197,13 @@ pub fn handle_stop_prefetch(app: &mut AutoOrthoApp) {
         cancel.cancel();
     }
     app.state.prefetch.running = false;
+    app.state.prefetch.started = None;
     app.state.prefetch.status = Some("Prefetch cancelled".to_string());
 }
 
 pub fn handle_prefetch_complete(app: &mut AutoOrthoApp, msg: String) {
     app.state.prefetch.running = false;
+    app.state.prefetch.started = None;
     app.state.prefetch.cancel = None;
     app.state.prefetch.pack_progress = None;
     app.state.prefetch.status = Some(msg);
@@ -207,6 +211,7 @@ pub fn handle_prefetch_complete(app: &mut AutoOrthoApp, msg: String) {
 
 pub fn handle_prefetch_failed(app: &mut AutoOrthoApp, err: String) {
     app.state.prefetch.running = false;
+    app.state.prefetch.started = None;
     app.state.prefetch.cancel = None;
     app.state.prefetch.pack_progress = None;
     app.state.prefetch.status = Some(format!("Error: {}", err));

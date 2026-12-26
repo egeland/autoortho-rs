@@ -59,6 +59,9 @@ pub fn space_warning(disk_gb: f64, available_bytes: Option<u64>) -> Option<Strin
 pub struct PrefetchState {
     /// Whether a prefetch operation is currently running
     pub running: bool,
+    /// When the running prefetch started — drives the observed-rate ETA
+    /// (bead-p5y live feedback).
+    pub started: Option<std::time::Instant>,
     /// Current status message
     pub status: Option<String>,
     /// Number of waypoints completed
@@ -96,6 +99,7 @@ impl PrefetchState {
     pub fn new() -> Self {
         Self {
             running: false,
+            started: None,
             status: None,
             completed: 0,
             total: 0,
@@ -115,6 +119,7 @@ impl PrefetchState {
         self.completed = 0;
         self.total = total;
         self.cancel = Some(cancel);
+        self.started = Some(std::time::Instant::now());
     }
 
     /// Update prefetch progress.

@@ -1,7 +1,7 @@
 use crate::ui::Message;
 use crate::ui::helpers::*;
 use crate::ui::state::{AppState, ServiceStatus};
-use iced::widget::{button, column, container, row, rule, space, text, text_input};
+use iced::widget::{button, column, container, progress_bar, row, rule, space, text, text_input};
 use iced::{Element, Fill, Length};
 
 /// bead-5pr: cost-estimate confirm dialog shown before a route prefetch starts.
@@ -53,21 +53,48 @@ pub(crate) fn prefetch_confirm_dialog(
 pub fn prefetch_status_text(state: &AppState) -> Option<(String, iced::Color)> {
     if state.prefetch.running {
         let text = if state.prefetch.total > 0 {
-            format!(
-                "{} Pre-caching tiles: {}/{}",
-                ICON_MAP, state.prefetch.completed, state.prefetch.total
-            )
+            // Observed-rate ETA (bead-p5y live feedback): tiles/sec so far
+            // -> seconds for the remainder. None until the first tiles land.
+            let eta = state.prefetch.started.and_then(|started| {
+                let elapsed = started.elapsed().as_secs_f64();
+                let done = state.prefetch.completed;
+                if done == 0 || elapsed <= 0.0 {
+                    None
+                } else {
+                    let rate = done as f64 / elapsed;
+                    Some(((state.prefetch.total - done) as f64 / rate).ceil() as u64)
+                }
+            });
+            match eta {
+                Some(secs) if secs >= 60 => format!(
+                    "{} Pre-caching tiles: {}/{} (~{} min left)",
+                    ICON_MAP,
+                    state.prefetch.completed,
+                    state.prefetch.total,
+                    secs.div_ceil(60)
+                ),
+                Some(secs) => format!(
+                    "{} Pre-caching tiles: {}/{} (~{} s left)",
+                    ICON_MAP, state.prefetch.completed, state.prefetch.total, secs
+                ),
+                None => format!(
+                    "{} Pre-caching tiles: {}/{}",
+                    ICON_MAP, state.prefetch.completed, state.prefetch.total
+                ),
+            }
         } else {
             format!("{} Pre-caching tiles…", ICON_MAP)
         };
-        Some((text, iced::Color::from_rgb(0.0, 0.6, 0.0)))
+        Some((text, iced::Color::from_rgb(0.2, 0.5, 0.9)))
     } else if let Some(ref status) = state.prefetch.status {
-        let color =
-            if status.to_lowercase().contains("error") || status.to_lowercase().contains("fail") {
-                iced::Color::from_rgb(0.8, 0.1, 0.1)
-            } else {
-                iced::Color::from_rgb(0.0, 0.6, 0.0)
-            };
+        // Prefix check, not substring: the SUCCESS message contains
+        // "…0 failed" which used to trip contains("fail") and paint it
+        // red. Only handler-prefixed "Error:" is red (bead-p5y live UX).
+        let color = if status.starts_with("Error") {
+            iced::Color::from_rgb(0.8, 0.1, 0.1)
+        } else {
+            iced::Color::from_rgb(0.0, 0.6, 0.0)
+        };
         Some((format!("{} {}", ICON_MAP, status), color))
     } else {
         None
@@ -76,7 +103,30 @@ pub fn prefetch_status_text(state: &AppState) -> Option<(String, iced::Color)> {
 
 /// Element wrapper for the global layout (ui/mod.rs).
 pub fn prefetch_status_line(state: &AppState) -> Option<Element<'_, Message>> {
-    prefetch_status_text(state).map(|(label, color)| text(label).size(13).color(color).into())
+    let (label, color) = prefetch_status_text(state)?;
+    // bead-p5y live feedback: fraction bar + Stop while running. The old
+    // Stop button only rendered in the Flight Plan section with a route
+    // summary — airport prefetch had no visible way to stop.
+    let mut row = if state.prefetch.running && state.prefetch.total > 0 {
+        let frac = state.prefetch.completed as f32 / state.prefetch.total as f32;
+        row![
+            text(label).size(13).color(color),
+            container(progress_bar(0.0..=1.0, frac)).width(Length::Fixed(240.0)),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+    } else {
+        row![text(label).size(13).color(color)]
+    };
+    if state.prefetch.running {
+        row = row.push(
+            button(text(format!("{} Stop", ICON_STOP)).size(12))
+                .padding([4, 10])
+                .style(button::danger)
+                .on_press(Message::StopPrefetch),
+        );
+    }
+    Some(row.spacing(8).align_y(iced::Alignment::Center).into())
 }
 
 /// Main dashboard screen — real-time status and controls
@@ -1208,14 +1258,33 @@ mod tests {
         state.prefetch.running = true;
         state.prefetch.completed = 4;
         state.prefetch.total = 16;
-        let (text, _) = super::prefetch_status_text(&state).expect("running line");
+        // No ETA until the clock is set (first tiles pending).
+        let (text, color) = super::prefetch_status_text(&state).expect("running line");
         assert!(text.contains("4/16"), "progress counts: {text}");
+        assert!(!text.contains("left"), "no ETA before start: {text}");
+        assert_eq!(
+            color,
+            iced::Color::from_rgb(0.2, 0.5, 0.9),
+            "in progress is blue"
+        );
+
+        // With a start time and tiles done, the observed-rate ETA appears.
+        state.prefetch.started = Some(std::time::Instant::now());
+        let (text, _) = super::prefetch_status_text(&state).expect("running line");
+        assert!(text.contains("left"), "ETA after start: {text}");
 
         state.prefetch.running = false;
-        state.prefetch.status = Some("Prefetched 16/16 tiles".to_string());
+        // A SUCCESS message containing "0 failed" must stay green — the
+        // old substring check painted it red (bead-p5y live UX).
+        state.prefetch.status =
+            Some("Prefetched 16/16 tiles (16 already present, 0 failed)".to_string());
         let (text, color) = super::prefetch_status_text(&state).expect("status line");
         assert!(text.contains("16/16"), "completion status: {text}");
-        assert_ne!(color, iced::Color::from_rgb(0.8, 0.1, 0.1), "not an error");
+        assert_eq!(
+            color,
+            iced::Color::from_rgb(0.0, 0.6, 0.0),
+            "success is green even when the message contains 'failed'"
+        );
 
         state.prefetch.status = Some("Error: provider down".to_string());
         let (_, color) = super::prefetch_status_text(&state).expect("error line");
