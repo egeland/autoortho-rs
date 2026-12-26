@@ -24,6 +24,8 @@
        cargo plainly and check $LASTEXITCODE.
     7. The plugin is a workspace member; its artifact is in the ROOT
        target\release\ (ao_gate.dll), not tools\xplane-plugin\target\.
+       The build step uses `--workspace` — without it cargo builds only the
+       root package and the plugin dll goes stale silently (found 2026-12-26).
 
 .PARAMETER SourceDir  Repo checkout on this machine (synced from the dev Mac).
 .PARAMETER DeployDir  Where the GUI app is run from.
@@ -79,7 +81,9 @@ Write-Host '== build =='
 # stdout as plain text and check $LASTEXITCODE instead of relying on the error
 # preference.
 $ErrorActionPreference = 'Continue'
-cargo build --release 2>&1 | ForEach-Object { $_.ToString() }
+# --workspace: plain `cargo build --release` builds ONLY the root package;
+# the plugin member's artifact (ao_gate.dll) would stay stale silently.
+cargo build --release --workspace 2>&1 | ForEach-Object { $_.ToString() }
 $code = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 if ($code -ne 0) { Fail 'cargo build failed' }

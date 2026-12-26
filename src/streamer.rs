@@ -165,7 +165,9 @@ impl WorkQueue {
         pending.sort_by(|a, b| {
             let da = dist_to_path_km(tile_center_lat(&a.1), tile_center_lon(&a.1), &full_path);
             let db = dist_to_path_km(tile_center_lat(&b.1), tile_center_lon(&b.1), &full_path);
-            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            tile_urgency(da, a.1.zoom)
+                .partial_cmp(&tile_urgency(db, b.1.zoom))
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
         let total = pending.len();
         Self {
@@ -197,6 +199,26 @@ impl WorkQueue {
             .iter()
             .find(|(_, t)| tile_overlaps_box(t, &self.ready_box))
             .cloned()
+    }
+
+    /// Up to `limit` tiles to materialize this tick (bead-h4x): readiness
+    /// zone first — the gate blocks the loading screen on it — then the
+    /// ahead queue in urgency order. The old worker popped ONE ready-zone
+    /// tile per tick and never reached the ahead queue, so imagery trailed
+    /// the aircraft at speed.
+    pub fn next_batch(&self, limit: usize) -> Vec<(PathBuf, PackTile)> {
+        let mut ready = Vec::new();
+        let mut ahead = Vec::new();
+        for (p, t) in &self.pending {
+            if tile_overlaps_box(t, &self.ready_box) {
+                ready.push((p.clone(), *t));
+            } else {
+                ahead.push((p.clone(), *t));
+            }
+        }
+        ready.extend(ahead);
+        ready.truncate(limit);
+        ready
     }
 
     /// Remove a tile from the queue (after materializing or skipping).
@@ -244,6 +266,23 @@ fn tile_center_lat(t: &PackTile) -> f64 {
 fn tile_center_lon(t: &PackTile) -> f64 {
     tile_center(t).1
 }
+
+/// Urgency sort key for the work queue (bead-h4x): inside the sharp-read
+/// ring (~20 km) X-Plane samples z18, so a z16 tile there is fallback-only
+/// and sorts after z18 at equal distance. Everything else keeps plain
+/// distance order within its tier.
+fn tile_urgency(dist_km: f64, zoom: u32) -> (u8, f64) {
+    let tier = if dist_km <= SHARP_READ_RING_KM && zoom >= 18 {
+        0
+    } else {
+        1
+    };
+    (tier, dist_km)
+}
+
+/// X-Plane only reads z18 sharply inside this ring; beyond it z16 (upscaled
+/// placeholder) is what shows. Matches the ring filter in WorkQueue::new.
+const SHARP_READ_RING_KM: f64 = 20.0;
 
 /// Look-ahead horizon for the path: ~90 s of flight, capped by the farthest
 /// ring X-Plane reads anything sharp at.
@@ -547,7 +586,6 @@ pub async fn run_worker<S>(
     } = config;
     let mut shutdown = shutdown;
     let mut current: Option<WorkQueue> = None;
-    let mut processed_since_recompute: Vec<(PathBuf, PackTile)> = Vec::new();
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
     loop {
         tokio::select! {
@@ -588,42 +626,45 @@ pub async fn run_worker<S>(
                     let path =
                         route_aware_path(plan.as_deref(), center.0, center.1, track as f32, look);
                     current = Some(WorkQueue::new(&packs, center, &path, ready_km));
-                    processed_since_recompute.clear();
                 }
                 let Some(queue) = current.as_mut() else { continue };
 
-                // Materialize everything inside the readiness zone first;
-                // then keep going through the ahead queue in the background.
-                if let Some((pack_root, tile)) = queue.next_in_ready_zone() {
-                    if !tile_is_materialized(&pack_root, &tile) {
-                        // No coarse copy-up (bead-mj5): a BI16 .ter covers
-                        // 64x64 z18 tiles, so byte-copying its DDS onto a
-                        // BI18 block path stretches imagery 4x and misplaces
-                        // it. The tile keeps its placeholder until a real
-                        // fetch lands; chunk-level parent fallback belongs in
-                        // the generator (orthostudio-xp's model), not here.
-                        match crate::scenery::materialize::materialize_tile(
-                            &source, &pack_root, tile.row, tile.col, "BI", tile.zoom,
+                // bead-h4x: materialize a BATCH per tick, concurrently — the
+                // 1-tile-per-second serial loop was outrun at speed and never
+                // reached the ahead queue. Ready-zone tiles go first (the gate
+                // blocks on them); the rate limiter inside the source paces
+                // the actual HTTP. No coarse copy-up (bead-mj5): a tile keeps
+                // its placeholder until a real fetch lands.
+                const BATCH: usize = 8;
+                let batch = queue.next_batch(BATCH);
+                if batch.is_empty() {
+                    continue;
+                }
+                let mut jobs = Vec::with_capacity(batch.len());
+                for (pack_root, tile) in &batch {
+                    if tile_is_materialized(pack_root, tile) {
+                        queue.remove(pack_root, tile);
+                        continue;
+                    }
+                    let (pr, t) = (pack_root.clone(), *tile);
+                    let src = source.clone();
+                    jobs.push(async move {
+                        let res = crate::scenery::materialize::materialize_tile(
+                            &src, &pr, t.row, t.col, "BI", t.zoom,
                         )
-                        .await
-                        {
-                            Ok(p) => info!(
-                                "streamer: materialized {} ({})",
-                                p.display(),
-                                format!(
-                                    "{}/{} in area",
-                                    queue.total() - queue.remaining(),
-                                    queue.total()
-                                )
-                            ),
-                            Err(e) => warn!(
-                                "streamer: tile {}_{}_BI{} failed: {e}",
-                                tile.row, tile.col, tile.zoom
-                            ),
-                        }
+                        .await;
+                        (pr, t, res)
+                    });
+                }
+                for (pack_root, tile, res) in futures_util::future::join_all(jobs).await {
+                    match res {
+                        Ok(p) => info!("streamer: materialized {}", p.display()),
+                        Err(e) => warn!(
+                            "streamer: tile {}_{}_BI{} failed: {e}",
+                            tile.row, tile.col, tile.zoom
+                        ),
                     }
                     queue.remove(&pack_root, &tile);
-                    processed_since_recompute.push((pack_root, tile));
                 }
             }
         }
@@ -915,6 +956,56 @@ mod tests {
         assert_eq!(set.entries[0].0, a);
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn tile_urgency_demotes_coarse_inside_sharp_ring() {
+        // bead-h4x: inside the ~20 km sharp-read ring X-Plane samples z18;
+        // a z16 tile there is fallback-only and must sort AFTER z18 at the
+        // same distance (live flight landed BI16 while z18 stayed green).
+        let sharp_near = tile_urgency(10.0, 18);
+        let coarse_near = tile_urgency(10.0, 16);
+        let coarse_far = tile_urgency(50.0, 16);
+        assert!(sharp_near < coarse_near, "z18 leads z16 at equal distance");
+        assert!(sharp_near < coarse_far, "near ring beats far ring");
+        // Far-ring z16 keeps plain distance order within its tier.
+        assert!(tile_urgency(30.0, 16) < tile_urgency(60.0, 16));
+    }
+
+    #[test]
+    fn next_batch_ready_zone_first_then_ahead_capped() {
+        // bead-h4x: the worker used to pop ONE ready-zone tile per tick and
+        // never touched the ahead queue — imagery trailed the aircraft.
+        // next_batch must return ready-zone tiles first, then ahead tiles,
+        // capped at the limit.
+        let dir = temp_dir("batch");
+        make_pack(&dir, &["39325_60294_BI16.ter", "39325_60358_BI16.ter"]);
+        let packs = load_packs(&[dir.clone()]).unwrap();
+        let b = crate::tiles::coords::TileCoord {
+            row: 39325,
+            col: 60294,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+        let path = path_ahead(center.0, center.1, 90.0, 50.0);
+        let q = WorkQueue::new(&packs, center, &path, 8.0);
+        assert_eq!(q.total(), 2);
+
+        // Limit 1: the ready-zone tile (39325_60294) comes first even if
+        // the ahead tile were nearer the path — the gate blocks on it.
+        let batch = q.next_batch(1);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].1.row, 39325);
+        assert_eq!(batch[0].1.col, 60294);
+
+        // Limit 2: ready zone first, then the ahead tile.
+        let batch = q.next_batch(2);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].1.col, 60294);
+        assert_eq!(batch[1].1.col, 60358);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

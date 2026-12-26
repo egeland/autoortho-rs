@@ -16,7 +16,10 @@ deleted; what remains is the gate host.
    the streamer daemon (`AOQ1` → `AOR1 <ready> <done> <total>`, UDP) until
    the ground zone is ready. Fail-safe: a dead daemon or spent budget
    releases immediately; X-Plane never hangs. Progress is shown via the
-   loading panel while holding.
+   loading panel while holding. Hold semantics (bead-dcy): the budget
+   targets a STUCK daemon — while `done` strictly increases the hold
+   extends (capped at 2x budget), so X-Plane never caches green
+   placeholders while tiles are still landing.
 2. **Position feed**: 1 Hz, reads the four aircraft position datarefs via
    the SDK (`XPLMGetDatad`/`XPLMGetDataf` — no RREF) and sends `AOPOS`
    datagrams to the streamer, which bridges them into the shared

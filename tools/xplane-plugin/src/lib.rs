@@ -224,7 +224,10 @@ fn start_gate() {
                     // sim/flightmodel/position/track — the real datarefs are
                     // true_track / mag_track. The wrong name resolved to 0 and
                     // (with the old all-or-nothing check) killed the whole feed
-                    // (bead-oap).
+                    // (bead-oap). XP12 on ao-pc exposes NEITHER true_track nor
+                    // mag_track to plugins (bead-2qd live log), so psi (true
+                    // heading) is the last-resort fallback — wrong in a crosswind,
+                    // far better than a permanent 0 (north).
                     ("sim/flightmodel/position/true_track", &DR_TRACK),
                 ];
                 for (name, slot) in names {
@@ -235,6 +238,23 @@ fn start_gate() {
                     *slot.lock().unwrap() = dr;
                     if dr == 0 {
                         log(&format!("position dataref NOT found: {name}"));
+                    }
+                }
+                // Track fallback chain (bead-2qd): first resolvable wins.
+                if *DR_TRACK.lock().unwrap() == 0 {
+                    for name in [
+                        "sim/flightmodel/position/mag_track",
+                        "sim/flightmodel/position/psi",
+                    ] {
+                        let cname = CString::new(name).ok();
+                        let dr = cname
+                            .map(|c| unsafe { ffi::XPLMFindDataRef(c.as_ptr()) } as usize)
+                            .unwrap_or(0);
+                        if dr != 0 {
+                            *DR_TRACK.lock().unwrap() = dr;
+                            log(&format!("track dataref fallback: {name}"));
+                            break;
+                        }
                     }
                 }
                 // Arm on latitude+longitude alone — those drive prefetch.

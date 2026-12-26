@@ -6,6 +6,10 @@
 //! layer, later) supplies timestamps in ms and executes [`GateAction`]s;
 //! `tick`/`on_*` drive transitions. UDP wire format pinned by the codec below
 //! so plugin and daemon cannot drift apart.
+//!
+//! Hold semantics (bead-dcy): the fail-safe budget targets a STUCK daemon.
+//! While `done` strictly increases the hold extends (capped at 2x budget),
+//! so X-Plane never caches green placeholders while tiles are still landing.
 
 /// One action per event, executed by the host on X-Plane's main thread.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -87,6 +91,9 @@ impl Default for GateConfig {
     }
 }
 
+/// bead-dcy: hard ceiling on progress-extended holds (ms after plane-load).
+const HOLD_CAP_FACTOR: u64 = 2;
+
 /// Gate state machine. All X-Plane-visible side effects are [`GateAction`]s.
 pub struct Gate {
     state: GateState,
@@ -97,6 +104,13 @@ pub struct Gate {
     poll_at_ms: u64,
     /// Absolute ms when the whole hold must end (fail-safe).
     hold_until_ms: u64,
+    /// bead-dcy: progress extends the hold, but never past this absolute
+    /// cap — a daemon crawling at 1 tile/s must not hang the load screen
+    /// forever. Set at plane-load: start + 2x hold budget.
+    hold_cap_ms: u64,
+    /// Last seen `done` count (bead-dcy): a strictly-increasing count means
+    /// tiles are landing — the hold extends (capped).
+    last_done: u32,
 }
 
 impl Gate {
@@ -107,6 +121,8 @@ impl Gate {
             query_deadline_ms: 0,
             poll_at_ms: 0,
             hold_until_ms: 0,
+            hold_cap_ms: 0,
+            last_done: 0,
         }
     }
 
@@ -120,6 +136,7 @@ impl Gate {
             return GateAction::None;
         }
         self.hold_until_ms = now_ms + self.config.hold_timeout_ms;
+        self.hold_cap_ms = now_ms + self.config.hold_timeout_ms * HOLD_CAP_FACTOR;
         self.state = GateState::Querying;
         self.query_deadline_ms = now_ms + self.config.query_timeout_ms;
         GateAction::SendQuery
@@ -134,6 +151,15 @@ impl Gate {
         if reply.ready {
             self.state = GateState::Released;
             return GateAction::Release;
+        }
+        // bead-dcy: the fail-safe budget is for a STUCK daemon, not a slow
+        // one. While `done` strictly increases tiles are landing — extend the
+        // hold (capped at HOLD_CAP_FACTOR x budget) so X-Plane does not cache
+        // green placeholders mid-fill. A constant or falling `done` (queue
+        // rebuild, stall) extends nothing.
+        if reply.done > self.last_done {
+            self.last_done = reply.done;
+            self.hold_until_ms = (now_ms + self.config.hold_timeout_ms).min(self.hold_cap_ms);
         }
         self.state = GateState::Holding;
         self.poll_at_ms = now_ms + self.config.poll_ms;
@@ -259,6 +285,61 @@ mod tests {
     }
 
     #[test]
+    fn progress_extends_hold_stall_does_not() {
+        // bead-dcy: fail-safe budget is for a STUCK daemon. A daemon whose
+        // `done` count advances is making real progress — the hold must
+        // extend so X-Plane doesn't cache green placeholders mid-fill.
+        let cfg = GateConfig {
+            poll_ms: 100,
+            query_timeout_ms: 100,
+            hold_timeout_ms: 1_000,
+        };
+        let mut g = Gate::new(cfg);
+        g.on_plane_loaded(0);
+
+        // Progress every 500ms: done 1..2, each extending the deadline.
+        // Without the fix the gate would release at t=1000.
+        let act = g.on_reply(
+            500,
+            GateReply {
+                ready: false,
+                done: 1,
+                total: 10,
+            },
+        );
+        assert!(matches!(act, GateAction::ShowProgress { .. }));
+        // Poll re-sends fire between deadlines; what matters is no Release
+        // before the (extended) 1500.
+        assert!(
+            !matches!(g.tick(1_200), GateAction::Release),
+            "extended past 1000"
+        );
+        g.on_reply(
+            1_000,
+            GateReply {
+                ready: false,
+                done: 2,
+                total: 10,
+            },
+        );
+        assert!(
+            !matches!(g.tick(1_900), GateAction::Release),
+            "still holding at 1900"
+        );
+
+        // Stall: done stops advancing. Cap is 2x budget = 2000 -> released.
+        g.on_reply(
+            1_500,
+            GateReply {
+                ready: false,
+                done: 2,
+                total: 10,
+            },
+        );
+        assert!(matches!(g.tick(2_100), GateAction::Release), "cap releases");
+    }
+
+    #[test]
     fn hold_budget_expires_even_with_chatty_daemon() {
         let cfg = GateConfig {
             poll_ms: 100,
@@ -267,7 +348,10 @@ mod tests {
         };
         let mut g = Gate::new(cfg);
         g.on_plane_loaded(0);
-        // Daemon keeps saying "not ready" every 200ms.
+        // Daemon keeps saying "not ready" with a CONSTANT done=1 every 200ms.
+        // bead-dcy: the first reply (0->1) extends the hold once (to 1200);
+        // a constant count extends nothing further — the budget still expires
+        // shortly after (plus poll granularity).
         let mut now = 0;
         loop {
             now += 200;
@@ -284,7 +368,10 @@ mod tests {
             }
             assert!(now < 10_000, "never released after hold budget");
         }
-        assert_eq!(now, 1_000, "release must coincide with hold budget");
+        assert!(
+            (1_200..=1_400).contains(&(now + 100)),
+            "release just past the one extension: {now}"
+        );
     }
 
     #[test]
@@ -667,7 +754,12 @@ mod host_tests {
         };
         stop.store(true, Ordering::Relaxed);
         let _ = responder.join();
-        assert_eq!(released, 1_000, "release coincides with the hold budget");
+        // bead-dcy: the first not-ready reply (done 0->1) extends the hold
+        // once by ~one budget; constant done=1 after that extends nothing.
+        assert!(
+            (1_000..=1_060).contains(&released),
+            "release just past the single 0->1 extension: {released}"
+        );
         assert!(
             progress_seen > 0,
             "progress was surfaced ({progress_seen} ticks)"
