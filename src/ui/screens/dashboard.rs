@@ -568,7 +568,15 @@ fn status_indicator<'a>(
     .align_y(iced::Alignment::Center);
 
     if let Some(u) = url {
-        r = r.push(text(format!("  ({})", u)).size(13));
+        // bead-qm4: Fill, not natural width — the streamer detail text is
+        // long and starved the Stop button in the same row to a sliver
+        // (same pattern as bead-10e: flexible text absorbs narrow-width
+        // pressure, buttons keep natural width). The row itself must Fill
+        // too, or the outer row still compresses the natural-width nested
+        // row and the button with it.
+        r = r
+            .push(text(format!("  ({})", u)).size(13).width(Length::Fill))
+            .width(Length::Fill);
     }
 
     r.into()
@@ -1147,5 +1155,32 @@ mod tests {
         let items = readiness_checklist(true, true, true, true, Some(true), false);
         let pos = items.last().unwrap();
         assert!(pos.state == Readiness::Waiting);
+    }
+
+    #[test]
+    fn dashboard_view_renders_with_running_streamer() {
+        // bead-qm4 smoke: full Dashboard layout with a RUNNING streamer —
+        // the Stop-button + long-detail-text row that got truncated.
+        use crate::streamer::{GateStatus, PosPacket};
+        use crate::ui::service_state::{ServiceStatus, StreamerLive};
+        use crate::ui::state::AppState;
+        let mut state = AppState::new();
+        state.services.streamer = ServiceStatus::Running;
+        state.services.streamer_live = Some(StreamerLive {
+            gate_addr: "127.0.0.1:4390".parse().unwrap(),
+            pos: std::sync::Arc::new(std::sync::Mutex::new(Some(PosPacket {
+                lat: -33.94,
+                lon: 151.18,
+                gs_mps: 120.0,
+                track_deg: 90.0,
+            }))),
+            latest: std::sync::Arc::new(parking_lot::Mutex::new(Some(GateStatus {
+                ready: true,
+                done: 12,
+                total: 109,
+            }))),
+            health: std::sync::Arc::new(parking_lot::Mutex::new(None)),
+        });
+        let _ = super::view(&state);
     }
 }
