@@ -37,9 +37,15 @@ This guide covers how to use AutoOrtho after installation. For installation inst
      **end** of `scenery_packs.ini` — leave it there. X-Plane renders
      scenery in list order (first = on top); ortho above airport packs
      would hide airports.
-   - Optional: click **Cover pack** to write placeholder tiles so the
-     whole region loads without missing-texture alerts while real imagery
-     streams in (takes 10-20 minutes).
+   - **Required for catalog packs** (e.g. `z_ao_aus_pac`): click **Cover pack**
+     before your first X-Plane launch. Catalog zips are streaming skeletons —
+     valid terrain descriptors whose textures are not bundled — so without
+     placeholder coverage every texture reference is missing and X-Plane
+     renders void/magenta terrain. The cover pass takes 10-20 minutes on
+     large packs, and the first load afterwards can take several minutes on
+     big regions; X-Plane may look hung (it is working).
+   - Packs that ship real imagery (e.g. `z_na_08`) don't need the cover
+     pack; real imagery streams in over time.
 
 5. **Before a flight:**
    - On the **Dashboard**, click **Start Services** (flight tracker + web UI)
