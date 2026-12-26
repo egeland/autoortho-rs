@@ -12,7 +12,7 @@ Split into domain-specific sub-modules for **navigability**, not depth. Config i
 |------|-------|
 | `mod.rs` | Root types (`AutoOrthoConfig`, `TileConfig`, `ConfigSnapshot`), load/save, re-exports |
 | `cache.rs` | `CacheConfig` — DDS/chunk disk and memory cache sizes |
-| `flight.rs` | `FlightConfig` — SimBrief, prefetch, route parameters |
+| `flight.rs` | `FlightConfig` — SimBrief, prefetch, route parameters, `airport_prefetch_radius_km` (user-initiated airport prefetch radius, bead-p5y) |
 | `network.rs` | `NetworkConfig` — X-Plane connection, rate limiting |
 | `night.rs` | `NightConfig` — sun pitch thresholds |
 | `season.rs` | `SeasonConfig` — per-season saturation |

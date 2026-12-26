@@ -75,10 +75,13 @@ Scenery pack discovery, download, installation, and management. Handles SimHeave
 - `orchestrator.rs` — `download_and_install_region()` coordinates the full workflow
 - `materialize.rs` — `prepare_region()` is resume-safe (skips existing
   non-empty DDS), continues past per-tile failures, reports progress via
-  callback. `production_source(provider, dds_cache)` builds the shared pipeline
-  source; passing a `DdsCache` (bead-ntj) persists generated tiles to
-  `<cache_dir>/dds` so the healer finds incomplete tiles and GUI route-prefetch
-  entries are reused instead of re-downloaded. `None` = memory-only.
+  callback. `prefetch_packs()` (bead-p5y) is the multi-pack/multi-box
+  variant: deduplicated box-union selection with cooperative cancel —
+  the ONE mechanism behind GUI route + airport prefetch (no DdsCache
+  writes; pack files are canonical). `production_source(provider,
+  dds_cache)` builds the shared pipeline source; passing a `DdsCache`
+  (bead-ntj) persists generated tiles to `<cache_dir>/dds` so the healer
+  finds incomplete tiles. `None` = memory-only.
   DSF/ter-only packs: DDS bytes come from the network pipeline; there are no
   source images in packs.
 - `discovery.rs` scans X-Plane directories for scenery packs

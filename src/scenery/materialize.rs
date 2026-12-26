@@ -574,6 +574,77 @@ pub struct PreparedArea {
 /// Materialize every pack tile overlapping `bbox`. Tiles whose DDS already
 /// exists (non-empty) are skipped — re-running a partial prepare resumes.
 /// Calls `on_tick` after each tile for progress display.
+/// Count the deduplicated pack tiles overlapping any box (bead-p5y).
+/// Used by the cost-estimate confirm dialog so it shows what WOULD be
+/// fetched.
+pub fn count_prefetch_tiles(entries: &[(PathBuf, PackTile)], boxes: &[LatLonBox]) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for (root, t) in entries {
+        if boxes.iter().any(|b| tile_overlaps_box(t, b)) {
+            seen.insert((root.clone(), t.row, t.col, t.zoom));
+        }
+    }
+    seen.len()
+}
+
+/// Materialize pack tiles overlapping ANY of `boxes`, across all packs,
+/// deduplicated (bead-p5y). One mechanism for airport-area and route
+/// prefetch: the caller builds the boxes, this fills the packs.
+/// Same contract as `prepare_region`: placeholders count as missing,
+/// existing real DDS is skipped (resumable).
+pub async fn prefetch_packs<S, F>(
+    source: &S,
+    entries: &[(PathBuf, PackTile)],
+    boxes: &[LatLonBox],
+    cancel: &tokio_util::sync::CancellationToken,
+    mut on_tick: F,
+) -> PreparedArea
+where
+    S: TileSource,
+    F: FnMut(PrepareTick),
+{
+    // Select first so the tick callback reports a real total (progress bar).
+    let mut seen = std::collections::HashSet::new();
+    let selected: Vec<(PathBuf, PackTile)> = entries
+        .iter()
+        .filter(|(_root, t)| boxes.iter().any(|b| tile_overlaps_box(t, b)))
+        .filter(|(root, t)| seen.insert((root.clone(), t.row, t.col, t.zoom)))
+        .cloned()
+        .collect();
+    let total = selected.len();
+    let mut out = PreparedArea {
+        total,
+        ..Default::default()
+    };
+    for (root, tile) in selected {
+        // Cooperative cancel: Stop must actually stop, not just relabel.
+        if cancel.is_cancelled() {
+            break;
+        }
+        let already = materialize_path(&root, tile.row, tile.col, "BI", tile.zoom)
+            .ok()
+            .filter(|p| !is_placeholder(p))
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len() > 0)
+            .unwrap_or(false);
+        if already {
+            out.skipped_existing += 1;
+        } else {
+            match materialize_tile(source, &root, tile.row, tile.col, "BI", tile.zoom).await {
+                Ok(_) => out.materialized += 1,
+                Err(e) => out.failed.push((tile, e.to_string())),
+            }
+        }
+        on_tick(PrepareTick {
+            done: out.skipped_existing + out.materialized + out.failed.len(),
+            total,
+            tile,
+            materialized: !already,
+        });
+    }
+    out
+}
+
 pub async fn prepare_region<S, F>(
     source: &S,
     pack_root: &Path,
@@ -1041,6 +1112,126 @@ mod tests {
         assert!(!tile_overlaps_box(&t, &(-50.0, 10.0, -40.0, 20.0)));
         // Touching the block's east edge only (west == block east) is no overlap.
         assert!(!tile_overlaps_box(&t, &(s, e, n, e + 1.0)));
+    }
+
+    #[tokio::test]
+    async fn prefetch_packs_unions_boxes_and_dedupes_across_packs() {
+        // bead-p5y: airport + route prefetch share one mechanism — a list
+        // of boxes over a set of packs. A tile overlapping TWO boxes must
+        // materialize exactly once (one resolve per tile), and tiles from
+        // both packs must be covered.
+        let dir_a = std::env::temp_dir().join(format!("ao_pp_a_{}", std::process::id()));
+        let dir_b = std::env::temp_dir().join(format!("ao_pp_b_{}", std::process::id()));
+        make_pack(&dir_a, &["3_1_BI16.ter"]);
+        make_pack(&dir_b, &["3_2_BI16.ter"]);
+        let a = TileCoord {
+            row: 3,
+            col: 1,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        let b = TileCoord {
+            row: 3,
+            col: 2,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        // bounds = (north, west, south, east); box = (south, west, north, east)
+        let box_a: LatLonBox = (a.2, a.1, a.0, a.3);
+        let box_b: LatLonBox = (b.2, b.1, b.0, b.3);
+
+        let entries = vec![
+            (dir_a.clone(), pack_tiles(&dir_a).unwrap()[0]),
+            (dir_b.clone(), pack_tiles(&dir_b).unwrap()[0]),
+        ];
+        let src = FakeSource::ok(b"DDS-DATA");
+        let summary = prefetch_packs(
+            &src,
+            &entries,
+            &[box_a.clone(), box_b.clone(), box_a],
+            &tokio_util::sync::CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+
+        assert_eq!(summary.total, 2, "two distinct tiles despite 3 boxes");
+        assert_eq!(summary.materialized, 2);
+        assert_eq!(src.calls.lock().unwrap().len(), 2, "no duplicate resolves");
+        assert!(dir_a.join("textures/3_1_BI16.dds").exists());
+        assert!(dir_b.join("textures/3_2_BI16.dds").exists());
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    #[tokio::test]
+    async fn prefetch_packs_skips_existing_and_counts() {
+        // Preflight prefetch must be resumable: an already-materialized
+        // (non-placeholder) tile is skipped, not re-fetched — and the pure
+        // counter used for the cost-estimate dialog must agree with what
+        // would be fetched.
+        let dir = std::env::temp_dir().join(format!("ao_pp_c_{}", std::process::id()));
+        make_pack(&dir, &["3_1_BI16.ter", "3_2_BI16.ter"]);
+        let b = TileCoord {
+            row: 3,
+            col: 1,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        let bbox: LatLonBox = (b.2, b.1, b.0, b.3 + 2.0 * (360.0 / (1u32 << 16) as f64));
+
+        // Pre-materialize tile (3,1) with real data.
+        std::fs::create_dir_all(dir.join("textures")).unwrap();
+        std::fs::write(dir.join("textures/3_1_BI16.dds"), b"REAL-DDS").unwrap();
+
+        let entries = vec![
+            (dir.clone(), pack_tiles(&dir).unwrap()[0]),
+            (dir.clone(), pack_tiles(&dir).unwrap()[1]),
+        ];
+        let src = FakeSource::ok(b"DDS-DATA");
+        let summary = prefetch_packs(
+            &src,
+            &entries,
+            &[bbox],
+            &tokio_util::sync::CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+
+        assert_eq!(summary.skipped_existing, 1);
+        assert_eq!(summary.materialized, 1);
+        assert_eq!(
+            src.calls.lock().unwrap().len(),
+            1,
+            "existing not re-fetched"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prefetch_tile_count_matches_box_selection() {
+        // The estimate dialog must show the tiles that WOULD be fetched.
+        let dir = std::env::temp_dir().join(format!("ao_pp_d_{}", std::process::id()));
+        make_pack(&dir, &["3_1_BI16.ter", "3_2_BI16.ter", "9_9_BI16.ter"]);
+        let tiles = pack_tiles(&dir).unwrap();
+        let b = TileCoord {
+            row: 3,
+            col: 1,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        let bbox: LatLonBox = (b.2, b.1, b.0, b.3 + 2.0 * (360.0 / (1u32 << 16) as f64));
+        let entries = vec![
+            (dir.clone(), tiles[0]),
+            (dir.clone(), tiles[1]),
+            (dir.clone(), tiles[2]),
+        ];
+        let n = count_prefetch_tiles(&entries, &[bbox, bbox]);
+        assert_eq!(n, 2, "deduped box selection, far tile excluded");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -53,12 +53,14 @@ This guide covers how to use AutoOrtho after installation. For installation inst
      materializes real imagery around the aircraft as you fly.
    - Optional: enter your SimBrief user ID in Settings, then click
      **Prefetch Route** to pre-build tiles along your filed route
-     (a cost-estimate dialog shows tiles/GB/ETA first; prefetched tiles
-     are shared with the streamer and never re-downloaded).
+     (a cost-estimate dialog shows the real tile count/GB/ETA first;
+     tiles are materialized into your scenery packs, so the streamer
+     and X-Plane use them without re-downloading).
    - Starting from a specific airport without a route? On the Dashboard's
      **Flight readiness** section, enter the ICAO code (e.g. `YSSY`) and
      click **Prefetch airport area** to pre-build imagery around it
-     (offline code lookup; same cost-estimate dialog first).
+     (offline code lookup, ~5 km default radius configurable in
+     `airport_prefetch_radius_km`; same cost-estimate dialog first).
 
 6. **Fly.** Load a flight in X-Plane. If the gate plugin is installed and
    the streamer is running, X-Plane waits until the ground around the
@@ -171,13 +173,12 @@ Higher zoom = more detail, more data
 2. Go to Dashboard
 3. Click "Prefetch Route"
 4. Review the cost estimate (tiles / GB / ETA), click Confirm
-5. Tiles download in the background into the shared disk cache —
-   the streamer uses them without re-downloading
+5. Tiles materialize in the background into your installed scenery
+   packs — X-Plane and the streamer read them directly, no re-downloads
 
 > Prefetching is optional when streaming: the streamer already follows
 > your SimBrief route and materializes tiles ahead of the aircraft.
-> Prefetch is most useful for `prepare`-style pre-flight builds or slow
-> connections.
+> Prefetch is most useful for pre-flight builds or slow connections.
 
 ### Clearing Cache
 

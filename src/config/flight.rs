@@ -28,6 +28,12 @@ pub struct FlightConfig {
     /// (bead-5pr). Default false = show the tiles/GB/ETA estimate and confirm.
     #[serde(default = "default_prefetch_auto_start")]
     pub prefetch_auto_start: bool,
+    /// Radius (km) for user-initiated departure-airport prefetch (bead-p5y).
+    /// Kept separate from `airport_radius_nm` (60 nm) which sizes the
+    /// AUTOMATIC route-prefetch airport rings — that default is absurd for
+    /// a pre-flight "limited" fetch (105 GB for one airport).
+    #[serde(default = "default_airport_prefetch_radius_km")]
+    pub airport_prefetch_radius_km: f64,
 }
 
 impl Default for FlightConfig {
@@ -43,12 +49,31 @@ impl Default for FlightConfig {
             near_airport_zoom: default_near_airport_zoom(),
             use_simbrief_altitude: default_use_simbrief_altitude(),
             prefetch_auto_start: default_prefetch_auto_start(),
+            airport_prefetch_radius_km: default_airport_prefetch_radius_km(),
         }
     }
 }
 
 fn default_route_consideration_radius_nm() -> u32 {
     50
+}
+
+fn default_airport_prefetch_radius_km() -> f64 {
+    5.0
+}
+
+impl FlightConfig {
+    pub fn validate(&self) -> Result<(), crate::errors::ConfigError> {
+        if self.airport_prefetch_radius_km <= 0.0 || self.airport_prefetch_radius_km.is_nan() {
+            return Err(crate::errors::ConfigError::FieldOutOfRange {
+                field: "flight.airport_prefetch_radius_km".to_string(),
+                min: 1,
+                max: 0,
+                value: 0,
+            });
+        }
+        Ok(())
+    }
 }
 
 fn default_route_deviation_threshold_nm() -> u32 {
@@ -100,6 +125,19 @@ mod tests {
         assert_eq!(config.near_airport_zoom, 19);
         assert!(config.use_simbrief_altitude);
         assert!(!config.prefetch_auto_start);
+        assert_eq!(config.airport_prefetch_radius_km, 5.0);
+    }
+
+    #[test]
+    fn airport_prefetch_radius_must_be_positive() {
+        // bead-p5y: a zero/negative radius would silently prefetch nothing
+        // (or panic in box math), so config validation rejects it.
+        let mut config = FlightConfig::default();
+        assert!(config.validate().is_ok());
+        config.airport_prefetch_radius_km = 0.0;
+        assert!(config.validate().is_err());
+        config.airport_prefetch_radius_km = -1.0;
+        assert!(config.validate().is_err());
     }
 
     #[test]

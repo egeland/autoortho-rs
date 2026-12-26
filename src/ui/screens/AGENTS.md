@@ -19,18 +19,21 @@ Each file implements one screen's `view()` and associated message handling:
   plugin row (file-presence status + "Install plugin…" file picker →
   `xplane::gate_plugin::install`, bead-bdn), plus provider failover state
   from the gate AOQ2 health poll (bead-1wm). Route Prefetch stages a
-  cost-estimate confirm dialog (tiles/GB/ETA) before starting unless
-  `flight.prefetch_auto_start` (prefetch_confirm_dialog, bead-5pr), plus a
+  cost-estimate confirm dialog (REAL pack-tile count / GB / ETA) before
+  starting unless `flight.prefetch_auto_start` (prefetch_confirm_dialog,
+  bead-5pr); confirm runs the STAGED boxes in `prefetch.pending_boxes`
+  (bead-p5y: route corridor + airport area share one mechanism —
+  `prefetch_packs` materializes into packs, no DdsCache writes), plus a
   Disk row (free space / cache usage / scenery footprint via
   `disk_row_detail`, warn-only amber thresholds, bead-05b), a
   Flight-readiness checklist (`readiness_checklist` pure function:
   packs / plugin / services / streamer / gate-ready / position feed →
   Ready/Action/Waiting) with a "Prepare for flight" button that batches
   start-services + start-streamer (`handle_prepare_for_flight`, bead-iut),
-  an airport-code input + "Prefetch airport area" button (bead-ih9:
-  `airports::lookup` offline ICAO table → synthetic single-fix plan →
-  staged in `prefetch.pending_plan` so confirm runs THAT plan, not the
-  SimBrief route),
+  an airport-code input + "Prefetch airport area" button (bead-ih9,
+  re-pointed at pack materialization by bead-p5y: `airports::lookup`
+  offline ICAO table → one box around the airport, radius
+  `flight.airport_prefetch_radius_km` → staged boxes → confirm),
   and a Health panel (`health_panel_rows` + `doctor_summary_lines` pure
   functions: X-Plane / provider failover / gate state + "Run health
   check" reusing doctor::run, bead-1no).

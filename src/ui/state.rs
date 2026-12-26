@@ -1,5 +1,3 @@
-pub use super::prefetch_state::{WaypointPrefetchProgress, WaypointPrefetchStatus};
-
 use crate::config::AutoOrthoConfig;
 use crate::scenery::paths::{
     custom_scenery_path, mount_dir, scenery_data_dir, scenery_install_dir,

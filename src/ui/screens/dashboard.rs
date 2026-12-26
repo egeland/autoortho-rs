@@ -420,7 +420,7 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
 
             if state.simbrief.show_details && !state.simbrief.fixes.is_empty() {
                 let mut fixes_col = column![].spacing(1);
-                for (fix_idx, (ident, fix_type, alt)) in state.simbrief.fixes.iter().enumerate() {
+                for (ident, fix_type, alt) in state.simbrief.fixes.iter() {
                     let label = if ident == "TOC" || ident == "TOD" {
                         format!("[{}]", ident)
                     } else {
@@ -432,15 +432,9 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                     } else {
                         iced::Color::from_rgb(0.5, 0.5, 0.5)
                     };
-                    // Show prefetch progress emoji if available
-                    let emoji = if fix_idx < state.prefetch.waypoint_status.len() {
-                        state.prefetch.waypoint_status[fix_idx].emoji()
-                    } else {
-                        ""
-                    };
                     fixes_col = fixes_col.push(
                         row![
-                            text(format!("{} {}", emoji, label))
+                            text(label)
                                 .size(13)
                                 .width(Length::Fixed(140.0))
                                 .color(color),

@@ -198,6 +198,7 @@ impl AutoOrthoConfig {
         self.night.validate()?;
         self.ui.validate()?;
         self.streaming.validate()?;
+        self.flight.validate()?;
         Ok(())
     }
 

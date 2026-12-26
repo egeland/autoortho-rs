@@ -4,51 +4,8 @@
 //! Route prefetch state.
 //!
 //! This module encapsulates the UI state for route prefetching —
-//! downloading tiles along a flight route before they're needed.
-
-/// Prefetch status for a single waypoint/fix in the flight plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaypointPrefetchStatus {
-    NotStarted,
-    InProgress,
-    Completed,
-    Failed,
-}
-
-impl WaypointPrefetchStatus {
-    pub fn emoji(&self) -> &'static str {
-        match self {
-            Self::NotStarted => "⏳",
-            Self::InProgress => "🔄",
-            Self::Completed => "✅",
-            Self::Failed => "❌",
-        }
-    }
-}
-
-/// Shared waypoint prefetch progress (read by UI, written by background task).
-#[derive(Debug, Default)]
-pub struct WaypointPrefetchProgress {
-    statuses: parking_lot::Mutex<Vec<WaypointPrefetchStatus>>,
-}
-
-impl WaypointPrefetchProgress {
-    pub fn new() -> Self {
-        Self::default()
-    }
-    pub fn init(&self, count: usize) {
-        *self.statuses.lock() = vec![WaypointPrefetchStatus::NotStarted; count];
-    }
-    pub fn set(&self, index: usize, status: WaypointPrefetchStatus) {
-        let mut s = self.statuses.lock();
-        if index < s.len() {
-            s[index] = status;
-        }
-    }
-    pub fn get_all(&self) -> Vec<WaypointPrefetchStatus> {
-        self.statuses.lock().clone()
-    }
-}
+//! materializing pack tiles along a flight route (or around a departure
+//! airport) before they're needed.
 
 /// Rough per-tile cost assumptions for the prefetch estimate (bead-5pr).
 /// Static until a measured fetch-rate store exists (the bead allows "static
@@ -110,10 +67,6 @@ pub struct PrefetchState {
     pub total: u32,
     /// Cancellation token for the running prefetch
     pub cancel: Option<tokio_util::sync::CancellationToken>,
-    /// Shared progress tracker (written by background task, read by Tick)
-    pub waypoint_progress: std::sync::Arc<WaypointPrefetchProgress>,
-    /// Snapshot of per-waypoint status for display in view
-    pub waypoint_status: Vec<WaypointPrefetchStatus>,
     /// Cost estimate awaiting confirmation (bead-5pr). Some = show the confirm
     /// dialog before starting; None = no pending confirmation.
     pub pending_estimate: Option<CostEstimate>,
@@ -123,11 +76,14 @@ pub struct PrefetchState {
     /// User-entered departure airport code for airport-area prefetch
     /// (bead-ih9). Empty = not entered.
     pub airport_code: String,
-    /// Flight plan staged for the pending estimate (bead-ih9). Route
-    /// prefetch leaves this None and keeps using simbrief.flight_plan;
-    /// airport prefetch stages a synthetic single-fix plan here so the
-    /// confirm dialog can't prefetch the wrong thing.
-    pub pending_plan: Option<crate::xplane::simbrief::FlightPlan>,
+    /// Boxes staged for the pending estimate (bead-p5y). Confirm runs
+    /// THESE boxes — route corridor or airport area — and never re-derives
+    /// anything from state.
+    pub pending_boxes: Option<Vec<crate::scenery::materialize::LatLonBox>>,
+    /// Shared (done, total) tile counters written by the background
+    /// prefetch task, synced into completed/total by Tick.
+    pub pack_progress:
+        Option<std::sync::Arc<(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64)>>,
 }
 
 impl Default for PrefetchState {
@@ -144,12 +100,11 @@ impl PrefetchState {
             completed: 0,
             total: 0,
             cancel: None,
-            waypoint_progress: std::sync::Arc::new(WaypointPrefetchProgress::new()),
-            waypoint_status: Vec::new(),
             pending_estimate: None,
             pending_estimate_warning: None,
             airport_code: String::new(),
-            pending_plan: None,
+            pending_boxes: None,
+            pack_progress: None,
         }
     }
 
@@ -160,8 +115,6 @@ impl PrefetchState {
         self.completed = 0;
         self.total = total;
         self.cancel = Some(cancel);
-        self.waypoint_progress.init(total as usize);
-        self.waypoint_status = vec![WaypointPrefetchStatus::NotStarted; total as usize];
     }
 
     /// Update prefetch progress.
@@ -195,11 +148,6 @@ impl PrefetchState {
         self.status = Some("Cancelled".to_string());
     }
 
-    /// Update the waypoint status snapshot from the shared progress.
-    pub fn sync_waypoint_status(&mut self) {
-        self.waypoint_status = self.waypoint_progress.get_all();
-    }
-
     /// Progress as a fraction (0.0–1.0).
     pub fn progress(&self) -> f32 {
         if self.total == 0 {
@@ -212,38 +160,6 @@ impl PrefetchState {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_waypoint_prefetch_status_emoji() {
-        assert_eq!(WaypointPrefetchStatus::NotStarted.emoji(), "⏳");
-        assert_eq!(WaypointPrefetchStatus::InProgress.emoji(), "🔄");
-        assert_eq!(WaypointPrefetchStatus::Completed.emoji(), "✅");
-        assert_eq!(WaypointPrefetchStatus::Failed.emoji(), "❌");
-    }
-
-    #[test]
-    fn test_waypoint_prefetch_progress() {
-        let progress = WaypointPrefetchProgress::new();
-        progress.init(3);
-
-        let statuses = progress.get_all();
-        assert_eq!(statuses.len(), 3);
-        assert!(
-            statuses
-                .iter()
-                .all(|s| *s == WaypointPrefetchStatus::NotStarted)
-        );
-
-        progress.set(1, WaypointPrefetchStatus::InProgress);
-        let statuses = progress.get_all();
-        assert_eq!(statuses[1], WaypointPrefetchStatus::InProgress);
-
-        progress.set(0, WaypointPrefetchStatus::Completed);
-        progress.set(2, WaypointPrefetchStatus::Failed);
-        let statuses = progress.get_all();
-        assert_eq!(statuses[0], WaypointPrefetchStatus::Completed);
-        assert_eq!(statuses[2], WaypointPrefetchStatus::Failed);
-    }
 
     #[test]
     fn test_prefetch_state_creation() {
@@ -265,7 +181,6 @@ mod tests {
         assert_eq!(state.total, 10);
         assert_eq!(state.completed, 0);
         assert!(state.cancel.is_some());
-        assert_eq!(state.waypoint_status.len(), 10);
     }
 
     #[test]
@@ -328,26 +243,6 @@ mod tests {
 
         state.update_progress(10, None);
         assert!((state.progress() - 1.0).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn test_sync_waypoint_status() {
-        let mut state = PrefetchState::new();
-        let token = tokio_util::sync::CancellationToken::new();
-        state.start(3, token);
-
-        // Simulate background task updating shared progress
-        state
-            .waypoint_progress
-            .set(0, WaypointPrefetchStatus::Completed);
-        state
-            .waypoint_progress
-            .set(1, WaypointPrefetchStatus::InProgress);
-
-        state.sync_waypoint_status();
-        assert_eq!(state.waypoint_status[0], WaypointPrefetchStatus::Completed);
-        assert_eq!(state.waypoint_status[1], WaypointPrefetchStatus::InProgress);
-        assert_eq!(state.waypoint_status[2], WaypointPrefetchStatus::NotStarted);
     }
 
     #[test]
