@@ -817,10 +817,20 @@ impl AutoOrthoApp {
             .padding([6, 16])
             .width(Length::Fill);
 
-        // --- Layout: tab bar + [confirm dialog] + screen + status bar ---
+        // --- Layout: tab bar + [confirm dialogs] + screen + status bar ---
         let mut layout = column![tab_bar, rule::horizontal(1)];
         if let Some(ref action) = self.state.pending_confirm {
             layout = layout.push(Self::destructive_confirm_dialog(action));
+        }
+        // bead-ih9: prefetch cost estimate (route OR airport) shows here,
+        // globally — previously it only rendered inside the Dashboard's
+        // Flight Plan section and users did not see it after clicking
+        // "Prefetch airport area".
+        if let Some(ref est) = self.state.prefetch.pending_estimate {
+            layout = layout.push(screens::dashboard::prefetch_confirm_dialog(
+                est,
+                self.state.prefetch.pending_estimate_warning.clone(),
+            ));
         }
         layout
             .push(rule::horizontal(1))
@@ -1607,6 +1617,18 @@ mod tests {
         let _ = app.update(Message::SetStreamingReadyKm(9.0));
         assert_eq!(app.state.config.streaming.ready_km, 2.0);
         assert!(app.state.config.streaming.validate().is_ok());
+    }
+
+    #[test]
+    fn app_view_renders_global_prefetch_estimate() {
+        // bead-ih9 fix: the estimate dialog renders in the global layout
+        // (mod.rs view), not inside the Dashboard screen — smoke-render it
+        // so the global branch stays exercised.
+        setup_test_runtime();
+        let mut app = AutoOrthoApp::new();
+        app.state.prefetch.pending_estimate =
+            Some(crate::ui::prefetch_state::estimate_route_cost(100));
+        let _ = app.view();
     }
 
     #[test]

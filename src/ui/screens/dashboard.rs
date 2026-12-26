@@ -5,13 +5,13 @@ use iced::widget::{button, column, container, row, rule, space, text, text_input
 use iced::{Element, Fill, Length};
 
 /// bead-5pr: cost-estimate confirm dialog shown before a route prefetch starts.
-fn prefetch_confirm_dialog(
+pub(crate) fn prefetch_confirm_dialog(
     est: &crate::ui::prefetch_state::CostEstimate,
     warning: Option<String>,
 ) -> Element<'_, Message> {
     let eta_min = (est.eta_seconds / 60.0).ceil() as u32;
     let mut col = column![
-        text("Prefetch route — confirm cost estimate").size(15),
+        text("Prefetch — confirm cost estimate").size(15),
         text(format!("Tiles: {}", est.tiles)).size(13),
         text(format!("Download: {:.2} GB", est.download_gb)).size(13),
         text(format!("Disk footprint: {:.2} GB", est.disk_gb)).size(13),
@@ -363,14 +363,10 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
                 .color(iced::Color::from_rgb(0.5, 0.5, 0.5)),
             );
 
-            // bead-5pr: cost-estimate confirm dialog before starting prefetch.
-            // bead-v76: also surface a disk-space warning when present.
-            if let Some(est) = state.prefetch.pending_estimate.as_ref() {
-                section = section.push(prefetch_confirm_dialog(
-                    est,
-                    state.prefetch.pending_estimate_warning.clone(),
-                ));
-            }
+            // bead-5pr/v76: the cost-estimate confirm dialog is rendered
+            // GLOBALLY (ui/mod.rs layout, above the screen) so it is visible
+            // no matter which button staged it (Prefetch Route, Prefetch
+            // airport area — bead-ih9 users did not scroll to find it).
 
             // Prefetch progress / status
             if state.prefetch.running {
@@ -546,7 +542,12 @@ pub fn view(state: &AppState) -> Element<'_, Message> {
     .padding(32)
     .max_width(700);
 
-    container(content).center_x(Fill).into()
+    // Scrollable like every other screen — content taller than the window
+    // was silently cut off (bead-ih9: the staged prefetch estimate rendered
+    // below the fold and looked like a dead button).
+    iced::widget::scrollable(container(content).center_x(Fill))
+        .height(Fill)
+        .into()
 }
 
 fn health_row(label: &'static str, value: &str, ok: bool) -> Element<'static, Message> {
