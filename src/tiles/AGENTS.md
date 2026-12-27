@@ -12,7 +12,10 @@ Tile engine: coordinate math, chunk management, tile assembly, prefetching, prov
 - `tile.rs` — Tile types, tile-level operations
 - `zoom.rs` — `ZoomRule` type, zoom-level calculations
 - `provider.rs` — `ProviderFactory`, tile provider abstraction, `FailoverProvider` (source-level failover)
-- `fetcher.rs` — `TileFetcher`, HTTP tile fetching with retry
+- `fetcher.rs` — `TileFetcher`, HTTP tile fetching; transient chunk errors
+  (`NetworkError`/`RateLimited`) retry up to 3 attempts with linear 250 ms
+  backoff (bead-1cm); `NotFound`/`InvalidCoordinates` single-attempt
+  (coverage gap → assembler fallback color is correct)
 - `prefetch.rs` — `SpatialPrefetcher`, route-based prefetch logic
 - `route_prefetch.rs` — `RoutePrefetchEngine`, SimBrief integration loop
 - `fallback.rs` — `FallbackConfig`, `FallbackLevel`, fallback DDS generation

@@ -1,5 +1,5 @@
 use crate::tiles::chunk::{Chunk, ChunkError, ChunkState};
-use crate::tiles::provider::{ProviderFactory, ProviderHealth, TileProvider};
+use crate::tiles::provider::{ProviderFactory, ProviderHealth, TileProvider, TileProviderError};
 use crate::tiles::rate_limiter::RateLimiter;
 use lru::LruCache;
 use std::num::NonZero;
@@ -10,6 +10,12 @@ use tracing::debug;
 
 /// Default cache size (number of chunks).
 const DEFAULT_CACHE_SIZE: usize = 1024;
+
+/// bead-1cm: transient chunk fetches retry with linear backoff before the
+/// error is allowed to fail the chunk (and bake flat fallback color into the
+/// DDS). NotFound / InvalidCoordinates are permanent: single attempt.
+const FETCH_MAX_ATTEMPTS: u32 = 3;
+const FETCH_RETRY_BASE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Builder for creating `TileFetcher` instances with custom configuration.
 pub struct TileFetcherBuilder {
@@ -243,8 +249,22 @@ impl TileFetcher {
             // Acquire rate limiter token before fetching
             self.rate_limiter.acquire().await;
 
-            // Perform the actual fetch without holding any lock
-            let result = provider.fetch(row, col, zoom).await;
+            // Perform the actual fetch without holding any lock. Transient
+            // errors retry with backoff; permanent errors (coverage gap)
+            // surface on the first attempt.
+            let mut result = provider.fetch(row, col, zoom).await;
+            let mut attempt: u32 = 0;
+            while attempt + 1 < FETCH_MAX_ATTEMPTS
+                && matches!(
+                    result,
+                    Err(TileProviderError::NetworkError(_)) | Err(TileProviderError::RateLimited)
+                )
+            {
+                attempt += 1;
+                tokio::time::sleep(FETCH_RETRY_BASE * attempt).await;
+                self.rate_limiter.acquire().await;
+                result = provider.fetch(row, col, zoom).await;
+            }
 
             // Re-acquire lock to store the result
             let mut chunks = self.chunks.write().await;
@@ -331,6 +351,38 @@ mod tests {
 
         assert!(data.is_some());
         assert_eq!(fetcher.cache_size().await, 1);
+    }
+
+    #[tokio::test]
+    async fn test_fetcher_retries_transient_chunk_errors() {
+        // bead-1cm: transient fetch errors (rate limit / network) used to
+        // fail the chunk on the first attempt, baking flat fallback color
+        // into the DDS and stalling tile generation (297 s live tile, 8 flat
+        // chunks). Transient errors retry with backoff inside the fetcher.
+        use crate::test_utils::{Scripted, ScriptedProvider};
+
+        let provider = Arc::new(ScriptedProvider::new(vec![
+            Scripted::RateLimited,
+            Scripted::RateLimited,
+            Scripted::Ok,
+        ]));
+        let fetcher = TileFetcher::new(Arc::clone(&provider) as Arc<dyn TileProvider>, "BI");
+        let data = fetcher.get_chunk_data(0, 0, "BI", 10).await.unwrap();
+        assert!(data.is_some(), "retry must recover the chunk");
+        assert_eq!(provider.calls(), 3, "two transient failures then success");
+    }
+
+    #[tokio::test]
+    async fn test_fetcher_not_found_not_retried() {
+        // NotFound is a coverage gap, not a source failure: single attempt,
+        // no backoff sleep (the assembler's fallback color is correct here).
+        use crate::test_utils::{Scripted, ScriptedProvider};
+
+        let provider = Arc::new(ScriptedProvider::new(vec![Scripted::NotFound]));
+        let fetcher = TileFetcher::new(Arc::clone(&provider) as Arc<dyn TileProvider>, "BI");
+        let res = fetcher.get_chunk_data(0, 0, "BI", 10).await;
+        assert!(res.is_err(), "coverage gap must surface as an error");
+        assert_eq!(provider.calls(), 1, "NotFound must not be retried");
     }
 
     #[tokio::test]
