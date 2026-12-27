@@ -593,6 +593,14 @@ pub async fn run_worker<S>(
     // stale until the slowest job of the batch finished.
     let mut inflight: tokio::task::JoinSet<(PathBuf, PackTile, Result<PathBuf, String>)> =
         tokio::task::JoinSet::new();
+    // bead-o0z: tiles stay pending until their job completes, so picks must
+    // skip in-flight keys — re-picking a running tile duplicated the whole
+    // generation and the duplicate jobs baked fallback color via the
+    // fetcher's "already being fetched" short-circuit.
+    // Keys age out after INFLIGHT_KEY_TTL so a lost completion (JoinError)
+    // can never block a tile — and the gate — forever.
+    let mut inflight_keys: Vec<(PathBuf, PackTile, std::time::Instant)> = Vec::new();
+    const INFLIGHT_KEY_TTL: std::time::Duration = std::time::Duration::from_secs(600);
     loop {
         tokio::select! {
             _ = shutdown.changed() => {
@@ -603,6 +611,8 @@ pub async fn run_worker<S>(
             res = inflight.join_next(), if !inflight.is_empty() => {
                 match res {
                     Some(Ok((pack_root, tile, res))) => {
+                        inflight_keys
+                            .retain(|(ip, it, _)| !(ip == &pack_root && it == &tile));
                         match res {
                             Ok(p) => info!("streamer: materialized {}", p.display()),
                             Err(e) => warn!(
@@ -661,11 +671,20 @@ pub async fn run_worker<S>(
                 // the actual HTTP. No coarse copy-up (bead-mj5): a tile keeps
                 // its placeholder until a real fetch lands.
                 const BATCH: usize = 8;
+                inflight_keys.retain(|(_, _, at)| at.elapsed() < INFLIGHT_KEY_TTL);
                 let room = BATCH.saturating_sub(inflight.len());
                 if room == 0 {
                     continue;
                 }
-                let batch = queue.next_batch(room);
+                let batch: Vec<(PathBuf, PackTile)> = queue
+                    .next_batch(room)
+                    .into_iter()
+                    .filter(|(p, t)| {
+                        !inflight_keys.iter().any(|(ip, it, at)| {
+                            ip == p && it == t && at.elapsed() < INFLIGHT_KEY_TTL
+                        })
+                    })
+                    .collect();
                 if batch.is_empty() {
                     continue;
                 }
@@ -675,6 +694,7 @@ pub async fn run_worker<S>(
                         continue;
                     }
                     let (pr, t) = (pack_root.clone(), *tile);
+                    inflight_keys.push((pr.clone(), t, std::time::Instant::now()));
                     let src = source.clone();
                     inflight.spawn(async move {
                         let res = crate::scenery::materialize::materialize_tile(
@@ -1409,6 +1429,108 @@ mod tests {
         assert_eq!(st.total, 3);
         // done counts this (fresh) queue's own processing, not disk state;
         // it starts at 0 and grows as the worker processes its queue.
+
+        shutdown_tx.send(true).unwrap();
+        let _ = worker.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn worker_never_duplicates_inflight_tiles() {
+        // bead-o0z (u0k regression): tiles stay pending until their job
+        // completes, so tick N+1 re-picked still-running tiles — live logs
+        // showed the same tile generated 3x in one millisecond and duplicate
+        // jobs baking fallback color via the fetcher's "already being
+        // fetched" short-circuit. Each tile must resolve exactly once.
+        use crate::scenery::materialize::TileSource;
+        use std::collections::HashMap;
+        use std::sync::Mutex as StdMutex;
+
+        let dir = temp_dir("worker_dup");
+        make_pack(&dir, &["3_1_BI16.ter", "3_2_BI16.ter"]);
+        let packs = load_packs(&[dir.clone()]).unwrap();
+        let b = crate::tiles::coords::TileCoord {
+            row: 3,
+            col: 1,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+
+        struct CountingSrc {
+            calls: StdMutex<HashMap<u32, usize>>,
+        }
+        impl TileSource for CountingSrc {
+            async fn resolve_tile(
+                &self,
+                _row: u32,
+                col: u32,
+                _maptype: &str,
+                _zoom: u32,
+            ) -> Result<Vec<u8>, String> {
+                *self.calls.lock().unwrap().entry(col).or_insert(0) += 1;
+                if col == 2 {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+                let mut b = vec![0u8; 128];
+                b[0..4].copy_from_slice(b"DDS ");
+                b[12..16].copy_from_slice(&4096u32.to_le_bytes());
+                b[16..20].copy_from_slice(&4096u32.to_le_bytes());
+                b[84..88].copy_from_slice(b"DXT5");
+                Ok(b)
+            }
+        }
+
+        let store: PositionStore = Arc::new(std::sync::Mutex::new(Some(PosPacket {
+            lat: center.0,
+            lon: center.1,
+            gs_mps: 0.0,
+            track_deg: 90.0,
+        })));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let src = Arc::new(CountingSrc {
+            calls: StdMutex::new(HashMap::new()),
+        });
+
+        let worker = tokio::spawn(run_worker(
+            Arc::clone(&src),
+            packs,
+            store,
+            None,
+            None,
+            WorkerConfig {
+                ahead_km: 50.0,
+                ready_km: 8.0,
+                move_threshold_km: 2.0,
+            },
+            shutdown_rx,
+        ));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let done = ["3_1_BI16.dds", "3_2_BI16.dds"]
+                .iter()
+                .all(|f| dir.join("textures").join(f).exists());
+            if done || std::time::Instant::now() > deadline {
+                assert!(done, "tiles never materialized");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        // let a few extra ticks run: duplicates would show up here
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        let calls = src.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls.get(&1).copied().unwrap_or(0),
+            1,
+            "fast tile resolved more than once: {calls:?}"
+        );
+        assert_eq!(
+            calls.get(&2).copied().unwrap_or(0),
+            1,
+            "slow tile resolved more than once: {calls:?}"
+        );
 
         shutdown_tx.send(true).unwrap();
         let _ = worker.await;
