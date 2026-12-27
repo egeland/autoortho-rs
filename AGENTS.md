@@ -99,6 +99,10 @@ Run `cargo llvm-cov` before each commit, compare with baseline for test coverage
 ## References
 
 - Original ("python version") AutoOrtho: <https://github.com/ProgrammingDinosaur/autoortho>
+- Related local projects (~/Programming):
+  - `../OrthoStreamXP/` — C#/.NET ortho streaming plugin for X-Plane 12 (stream-as-you-fly, no full region download)
+  - `../autoortho4xplane/` — Python AutoOrtho continuation (orthophoto downloader/preparer)
+  - `../orthostudio-xp/` — OrthoStudio XP scenery tooling (Python + native)
 - CHANGELOG.md
 - deny.toml: license restrictions
 

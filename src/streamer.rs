@@ -136,7 +136,13 @@ impl WorkQueue {
     /// zoom's sharp-read ring (ZL18 > 20 km, ZL16 > 81 km — X-Plane only
     /// reads <= 512 px there and the placeholder already exceeds that) are
     /// excluded: fetching them wastes the throttled bandwidth.
-    pub fn new(packs: &PackSet, center: (f64, f64), path: &[(f64, f64)], ready_km: f64) -> Self {
+    pub fn new(
+        packs: &PackSet,
+        center: (f64, f64),
+        path: &[(f64, f64)],
+        ready_km: f64,
+        lateral_km: f64,
+    ) -> Self {
         let mut full_path = vec![center];
         full_path.extend_from_slice(path);
         // Candidate box: bounding box of the path, grown by the widest ring.
@@ -148,11 +154,14 @@ impl WorkQueue {
             e = e.max(*lo);
         }
         let margin_deg = AHEAD_LOOK_KM / KM_PER_DEG_LAT;
+        // bead-1cu: lateral corridor width around the path; 0 keeps the
+        // historical bbox so side blocks outside it stay placeholder.
+        let lateral_deg = lateral_km / (KM_PER_DEG_LAT * center.0.to_radians().cos().max(0.01));
         let bbox: LatLonBox = (
             s - margin_deg,
-            w - margin_deg / 2.0,
+            w - margin_deg / 2.0 - lateral_deg,
             n + margin_deg,
-            e + margin_deg / 2.0,
+            e + margin_deg / 2.0 + lateral_deg,
         );
         let mut pending: Vec<(PathBuf, PackTile)> = packs
             .tiles_in_box(&bbox)
@@ -297,6 +306,8 @@ pub struct WorkerConfig {
     pub ready_km: f64,
     /// Recompute the queue when the aircraft moves this far.
     pub move_threshold_km: f64,
+    /// Lateral corridor width around the ahead path (bead-1cu); 0 = old bbox.
+    pub lateral_km: f64,
 }
 
 /// The aircraft's latest state, shared between the gate socket reader and
@@ -583,6 +594,7 @@ pub async fn run_worker<S>(
         ahead_km,
         ready_km,
         move_threshold_km,
+        lateral_km,
     } = config;
     let mut shutdown = shutdown;
     let mut current: Option<WorkQueue> = None;
@@ -660,7 +672,13 @@ pub async fn run_worker<S>(
                     let look = (gs * 90.0).clamp(2.0, AHEAD_LOOK_KM);
                     let path =
                         route_aware_path(plan.as_deref(), center.0, center.1, track as f32, look);
-                    current = Some(WorkQueue::new(&packs, center, &path, ready_km));
+                    current = Some(WorkQueue::new(
+                        &packs,
+                        center,
+                        &path,
+                        ready_km,
+                        lateral_km,
+                    ));
                 }
                 let Some(queue) = current.as_mut() else { continue };
 
@@ -736,6 +754,8 @@ pub struct StreamConfig {
     pub ready_km: f64,
     /// Recompute the queue when the aircraft moves this far.
     pub move_threshold_km: f64,
+    /// Lateral corridor width around the ahead path (bead-1cu); 0 = old bbox.
+    pub ahead_lateral_km: f64,
     /// SimBrief user id; when non-empty the streamer fetches the filed route
     /// at startup and follows it (bead-j95). Empty = straight-track prefetch.
     pub simbrief_user_id: String,
@@ -795,6 +815,7 @@ pub async fn start_service(
         ahead_km,
         ready_km,
         move_threshold_km,
+        ahead_lateral_km,
         simbrief_user_id,
         dds_cache,
         tile_rate,
@@ -879,7 +900,7 @@ pub async fn start_service(
                     let look = (gs * 90.0).clamp(2.0, AHEAD_LOOK_KM);
                     let path =
                         route_aware_path(status_plan.as_deref(), c.0, c.1, track as f32, look);
-                    let q = WorkQueue::new(&status_packs, c, &path, ready_km);
+                    let q = WorkQueue::new(&status_packs, c, &path, ready_km, ahead_lateral_km);
                     q.status(tile_is_materialized)
                 }
                 None => GateStatus {
@@ -932,6 +953,7 @@ pub async fn start_service(
             ahead_km,
             ready_km,
             move_threshold_km, // recompute when the aircraft moves this far
+            lateral_km: ahead_lateral_km,
         },
         shutdown,
     ));
@@ -1029,7 +1051,7 @@ mod tests {
         .unwrap();
         let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
         let path = path_ahead(center.0, center.1, 90.0, 50.0);
-        let q = WorkQueue::new(&packs, center, &path, 8.0);
+        let q = WorkQueue::new(&packs, center, &path, 8.0, 0.0);
         assert_eq!(q.total(), 2);
 
         // Limit 1: the ready-zone tile (39325_60294) comes first even if
@@ -1064,7 +1086,7 @@ mod tests {
         let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
 
         let path = path_ahead(center.0, center.1, 90.0, 50.0);
-        let q = WorkQueue::new(&packs, center, &path, 5.0);
+        let q = WorkQueue::new(&packs, center, &path, 5.0, 0.0);
         assert_eq!(q.total(), 3);
         // Nearest tile is the middle one (3_17).
         let next = q.next_in_ready_zone().expect("something in ready zone");
@@ -1107,7 +1129,7 @@ mod tests {
         .unwrap();
         let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
         let path = path_ahead(center.0, center.1, 90.0, 50.0);
-        let q = WorkQueue::new(&packs, center, &path, 8.0);
+        let q = WorkQueue::new(&packs, center, &path, 8.0, 0.0);
         // Worker wrote this tile's DDS; nothing was removed from the queue.
         let tile = PackTile {
             row: 39325,
@@ -1138,7 +1160,7 @@ mod tests {
         let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
 
         let path = path_ahead(center.0, center.1, 90.0, 50.0);
-        let mut q = WorkQueue::new(&packs, center, &path, 8.0);
+        let mut q = WorkQueue::new(&packs, center, &path, 8.0, 0.0);
         assert_eq!(q.total(), 2, "both tiles within the ahead radius");
         // Nothing materialized yet: not ready.
         assert!(!q.status(|_, _| false).ready);
@@ -1403,6 +1425,7 @@ mod tests {
                 ahead_km: 50.0,
                 ready_km: 8.0,          // ~ tile 3_1 and maybe 3_2
                 move_threshold_km: 2.0, // fixed position: never moves
+                lateral_km: 0.0,
             },
             shutdown_rx,
         ));
@@ -1423,7 +1446,7 @@ mod tests {
         // Readiness from a fresh queue: everything materialized → ready.
         let packs2 = load_packs(&[dir.clone()]).unwrap();
         let path = path_ahead(center.0, center.1, 90.0, 50.0);
-        let q = WorkQueue::new(&packs2, center, &path, 8.0);
+        let q = WorkQueue::new(&packs2, center, &path, 8.0, 0.0);
         let st = q.status(|p, t| tile_is_materialized(p, t));
         assert!(st.ready, "all tiles on disk: gate must open");
         assert_eq!(st.total, 3);
@@ -1432,6 +1455,45 @@ mod tests {
 
         shutdown_tx.send(true).unwrap();
         let _ = worker.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workqueue_lateral_widens_side_coverage() {
+        // bead-1cu: the candidate bbox only grows by margin_deg/2 laterally,
+        // so declared blocks ~30-40 km west of the track never enter the
+        // queue and stay placeholder beside the flight strip. ahead_lateral_km
+        // widens the bbox east/west; 0 keeps today's behaviour.
+        let dir = temp_dir("lateral");
+        make_pack(
+            &dir,
+            &[
+                "39232_60310_BI16.ter",
+                "39232_60256_BI16.ter",
+                "39232_60224_BI16.ter",
+            ],
+        );
+        let packs = load_packs(&[dir.clone()]).unwrap();
+        let b = crate::tiles::coords::TileCoord {
+            row: 39232,
+            col: 60310,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+        let path = path_ahead(center.0, center.1, 90.0, 50.0);
+
+        let narrow = WorkQueue::new(&packs, center, &path, 3.0, 0.0);
+        assert!(
+            !narrow.pending.iter().any(|(_, t)| t.col == 60224),
+            "block ~40 km west must stay out at lateral 0"
+        );
+        let wide = WorkQueue::new(&packs, center, &path, 3.0, 20.0);
+        assert!(
+            wide.pending.iter().any(|(_, t)| t.col == 60224),
+            "lateral 20 km must pull the side block into the queue"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1503,6 +1565,7 @@ mod tests {
                 ahead_km: 50.0,
                 ready_km: 8.0,
                 move_threshold_km: 2.0,
+                lateral_km: 0.0,
             },
             shutdown_rx,
         ));
@@ -1623,6 +1686,7 @@ mod tests {
                 ahead_km: 50.0,
                 ready_km: 8.0,
                 move_threshold_km: 2.0,
+                lateral_km: 0.0,
             },
             shutdown_rx,
         ));
@@ -1769,6 +1833,7 @@ mod tests {
                 ahead_km: 3.0,
                 ready_km: 1.0,
                 move_threshold_km: 1.0,
+                lateral_km: 0.0,
             },
             shutdown_rx,
         ));
@@ -1807,6 +1872,7 @@ mod tests {
                 ahead_km: 3.0,
                 ready_km: 1.0,
                 move_threshold_km: 1.0,
+                ahead_lateral_km: 0.0,
                 simbrief_user_id: "".into(),
                 dds_cache: None,
                 tile_rate: None,
@@ -1894,6 +1960,7 @@ mod tests {
                 ahead_km: 3.0,
                 ready_km: 1.0,
                 move_threshold_km: 1.0,
+                ahead_lateral_km: 0.0,
                 simbrief_user_id: "".into(),
                 dds_cache: None,
                 tile_rate: None,

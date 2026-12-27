@@ -150,6 +150,7 @@ pub fn handle_start_streamer(app: &mut AutoOrthoApp) -> Task<Message> {
         ahead_km: stream.ahead_km,
         ready_km: stream.ready_km,
         move_threshold_km: stream.move_threshold_km,
+        ahead_lateral_km: stream.ahead_lateral_km,
         simbrief_user_id: config.flight.simbrief_user_id.clone(),
         // bead-ntj: share the GUI disk cache so streamer tiles persist and
         // route-prefetch entries are reused instead of re-downloaded.
@@ -317,6 +318,7 @@ mod tests {
                 ahead_km: 3.0,
                 ready_km: 1.0,
                 move_threshold_km: 1.0,
+                ahead_lateral_km: 0.0,
                 simbrief_user_id: "".into(),
                 dds_cache: None,
                 tile_rate: None,
