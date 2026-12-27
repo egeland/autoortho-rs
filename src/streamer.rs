@@ -587,12 +587,37 @@ pub async fn run_worker<S>(
     let mut shutdown = shutdown;
     let mut current: Option<WorkQueue> = None;
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    // bead-u0k: jobs run as detached tasks and completions stream back into
+    // the select — a join_all barrier let one slow chunk-heavy tile (297 s
+    // live) freeze the loop: no new picks, no move recompute, gate status
+    // stale until the slowest job of the batch finished.
+    let mut inflight: tokio::task::JoinSet<(PathBuf, PackTile, Result<PathBuf, String>)> =
+        tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             _ = shutdown.changed() => {
                 info!("Streamer worker shutting down");
+                inflight.shutdown().await;
                 return;
-            }
+            },
+            res = inflight.join_next(), if !inflight.is_empty() => {
+                match res {
+                    Some(Ok((pack_root, tile, res))) => {
+                        match res {
+                            Ok(p) => info!("streamer: materialized {}", p.display()),
+                            Err(e) => warn!(
+                                "streamer: tile {}_{}_BI{} failed: {e}",
+                                tile.row, tile.col, tile.zoom
+                            ),
+                        }
+                        if let Some(q) = current.as_mut() {
+                            q.remove(&pack_root, &tile);
+                        }
+                    }
+                    Some(Err(e)) => warn!("streamer: tile task failed: {e}"),
+                    None => {}
+                }
+            },
             _ = tick.tick() => {
                 let Some(center) = stored_position(&store, fallback) else {
                     debug!("no valid position yet");
@@ -636,11 +661,14 @@ pub async fn run_worker<S>(
                 // the actual HTTP. No coarse copy-up (bead-mj5): a tile keeps
                 // its placeholder until a real fetch lands.
                 const BATCH: usize = 8;
-                let batch = queue.next_batch(BATCH);
+                let room = BATCH.saturating_sub(inflight.len());
+                if room == 0 {
+                    continue;
+                }
+                let batch = queue.next_batch(room);
                 if batch.is_empty() {
                     continue;
                 }
-                let mut jobs = Vec::with_capacity(batch.len());
                 for (pack_root, tile) in &batch {
                     if tile_is_materialized(pack_root, tile) {
                         queue.remove(pack_root, tile);
@@ -648,23 +676,14 @@ pub async fn run_worker<S>(
                     }
                     let (pr, t) = (pack_root.clone(), *tile);
                     let src = source.clone();
-                    jobs.push(async move {
+                    inflight.spawn(async move {
                         let res = crate::scenery::materialize::materialize_tile(
                             &src, &pr, t.row, t.col, "BI", t.zoom,
                         )
-                        .await;
+                        .await
+                        .map_err(|e| e.to_string());
                         (pr, t, res)
                     });
-                }
-                for (pack_root, tile, res) in futures_util::future::join_all(jobs).await {
-                    match res {
-                        Ok(p) => info!("streamer: materialized {}", p.display()),
-                        Err(e) => warn!(
-                            "streamer: tile {}_{}_BI{} failed: {e}",
-                            tile.row, tile.col, tile.zoom
-                        ),
-                    }
-                    queue.remove(&pack_root, &tile);
                 }
             }
         }
@@ -1390,6 +1409,137 @@ mod tests {
         assert_eq!(st.total, 3);
         // done counts this (fresh) queue's own processing, not disk state;
         // it starts at 0 and grows as the worker processes its queue.
+
+        shutdown_tx.send(true).unwrap();
+        let _ = worker.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn worker_materializes_fast_tile_before_slow_completes() {
+        // bead-u0k: the per-tick join_all barrier let one slow chunk-heavy
+        // tile (297 s live) stall the whole batch — ready-zone tiles were
+        // only written once the slowest job finished. Completions must
+        // stream: the fast tile's DDS has to exist while the slow tile is
+        // still resolving.
+        use crate::scenery::materialize::TileSource;
+
+        let dir = temp_dir("worker_barrier");
+        // Six filler tiles inside the ready box fill tick-1's 8-tile batch,
+        // so the distant tile (row 103, ~50 km north) is NOT picked until
+        // the move recompute — reached only if the worker loop stays
+        // responsive while a slow job is in flight.
+        make_pack(
+            &dir,
+            &[
+                "3_1_BI16.ter",
+                "3_2_BI16.ter",
+                "5_1_BI16.ter",
+                "6_1_BI16.ter",
+                "7_1_BI16.ter",
+                "8_1_BI16.ter",
+                "9_1_BI16.ter",
+                "10_1_BI16.ter",
+                "103_1_BI16.ter",
+            ],
+        );
+        let packs = load_packs(&[dir.clone()]).unwrap();
+        let b = crate::tiles::coords::TileCoord {
+            row: 3,
+            col: 1,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
+        let b2 = crate::tiles::coords::TileCoord {
+            row: 103,
+            col: 1,
+            zoom: 16,
+        }
+        .bounds()
+        .unwrap();
+        let center2 = ((b2.0 + b2.2) / 2.0, (b2.1 + b2.3) / 2.0);
+
+        struct SlowSrc;
+        impl TileSource for SlowSrc {
+            async fn resolve_tile(
+                &self,
+                _row: u32,
+                col: u32,
+                _maptype: &str,
+                _zoom: u32,
+            ) -> Result<Vec<u8>, String> {
+                if col == 2 {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+                let mut b = vec![0u8; 128];
+                b[0..4].copy_from_slice(b"DDS ");
+                b[12..16].copy_from_slice(&4096u32.to_le_bytes());
+                b[16..20].copy_from_slice(&4096u32.to_le_bytes());
+                b[84..88].copy_from_slice(b"DXT5");
+                Ok(b)
+            }
+        }
+
+        let store: PositionStore = Arc::new(std::sync::Mutex::new(Some(PosPacket {
+            lat: center.0,
+            lon: center.1,
+            gs_mps: 0.0,
+            track_deg: 90.0,
+        })));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let store2 = Arc::clone(&store);
+
+        let worker = tokio::spawn(run_worker(
+            Arc::new(SlowSrc),
+            packs,
+            store,
+            None,
+            None,
+            WorkerConfig {
+                ahead_km: 50.0,
+                ready_km: 8.0,
+                move_threshold_km: 2.0,
+            },
+            shutdown_rx,
+        ));
+
+        // Move the aircraft to area B at t=0.5 s while the slow tile (3 s)
+        // is in flight. A responsive worker recomputes at the next tick and
+        // materializes 103_1 ~1.1 s in; a worker blocked in join_all cannot
+        // even look at the store until ~3 s.
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            *store2.lock().unwrap() = Some(PosPacket {
+                lat: center2.0,
+                lon: center2.1,
+                gs_mps: 0.0,
+                track_deg: 90.0,
+            });
+        });
+
+        let start = std::time::Instant::now();
+        let next = dir.join("textures").join("103_1_BI16.dds");
+        let slow = dir.join("textures").join("3_2_BI16.dds");
+        let mut next_seen: Option<std::time::Duration> = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if next_seen.is_none() && next.exists() {
+                next_seen = Some(start.elapsed());
+            }
+            if slow.exists() && next_seen.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(slow.exists(), "slow tile never materialized");
+        // join_all barrier: recompute waits for the 3 s job -> 4_1 at ~3 s.
+        // Streamed completions: recompute at ~1 s -> 4_1 well under 2 s.
+        assert!(
+            next_seen.is_some() && next_seen.unwrap() < std::time::Duration::from_secs(2),
+            "worker loop blocked by slow job (barrier): {next_seen:?}"
+        );
 
         shutdown_tx.send(true).unwrap();
         let _ = worker.await;
