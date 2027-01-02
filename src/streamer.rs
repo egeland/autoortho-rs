@@ -210,11 +210,12 @@ impl WorkQueue {
             .cloned()
     }
 
-    /// Up to `limit` tiles to materialize this tick (bead-h4x): readiness
-    /// zone first — the gate blocks the loading screen on it — then the
-    /// ahead queue in urgency order. The old worker popped ONE ready-zone
-    /// tile per tick and never reached the ahead queue, so imagery trailed
-    /// the aircraft at speed.
+    /// Up to `limit` tiles to materialize this tick: ready-zone exclusive
+    /// while the zone is non-empty (bead-jpv — ahead tiles must not share
+    /// the rate limiter with work X-Plane is blocked on), else the ahead
+    /// queue in urgency order. The pre-h4x worker popped ONE ready-zone tile
+    /// per tick and never reached the ahead queue, so imagery trailed the
+    /// aircraft at speed.
     pub fn next_batch(&self, limit: usize) -> Vec<(PathBuf, PackTile)> {
         let mut ready = Vec::new();
         let mut ahead = Vec::new();
@@ -225,9 +226,15 @@ impl WorkQueue {
                 ahead.push((p.clone(), *t));
             }
         }
-        ready.extend(ahead);
-        ready.truncate(limit);
-        ready
+        // bead-jpv: ready-exclusive — ahead tiles wait until the ready zone
+        // clears so they never share the rate limiter with work X-Plane is
+        // blocked on (OrthoStreamXP FetchPriority rule).
+        if !ready.is_empty() {
+            ready.truncate(limit);
+            return ready;
+        }
+        ahead.truncate(limit);
+        ahead
     }
 
     /// Remove a tile from the queue (after materializing or skipping).
@@ -1034,11 +1041,28 @@ mod tests {
     }
 
     #[test]
-    fn next_batch_ready_zone_first_then_ahead_capped() {
+    fn aopos_parse_rejects_malformed() {
+        // Malformed datagrams must not produce a position: extra fields,
+        // out-of-range lat/lon/gs/track all reject.
+        assert!(parse_position(b"AOPOS 1 2 3 4 5").is_none());
+        assert!(parse_position(b"AOPOS 999 0 0 0").is_none());
+        assert!(parse_position(b"AOPOS 0 0 999 0").is_none());
+        assert!(parse_position(b"AOPOS 0 0 0 999").is_none());
+        assert!(parse_position(b"AOPOS 1 2").is_none());
+        let ok = parse_position(b"AOPOS -33.94 151.18 120 350").expect("valid");
+        assert!((ok.lat - (-33.94)).abs() < 1e-6);
+        assert!((ok.track_deg - 350.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn next_batch_ready_zone_exclusive_until_clear() {
         // bead-h4x: the worker used to pop ONE ready-zone tile per tick and
         // never touched the ahead queue — imagery trailed the aircraft.
-        // next_batch must return ready-zone tiles first, then ahead tiles,
-        // capped at the limit.
+        // bead-jpv tightens it: while the ready zone is non-empty, ahead
+        // tiles must NOT share the limiter with it (OrthoStreamXP
+        // FetchPriority rule: work X-Plane is blocked on never queues behind
+        // work it has not asked for yet). Ahead tiles resume once the ready
+        // zone clears.
         let dir = temp_dir("batch");
         make_pack(&dir, &["39325_60294_BI16.ter", "39325_60358_BI16.ter"]);
         let packs = load_packs(&[dir.clone()]).unwrap();
@@ -1051,21 +1075,20 @@ mod tests {
         .unwrap();
         let center = ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0);
         let path = path_ahead(center.0, center.1, 90.0, 50.0);
-        let q = WorkQueue::new(&packs, center, &path, 8.0, 0.0);
+        let mut q = WorkQueue::new(&packs, center, &path, 8.0, 0.0);
         assert_eq!(q.total(), 2);
 
-        // Limit 1: the ready-zone tile (39325_60294) comes first even if
-        // the ahead tile were nearer the path — the gate blocks on it.
-        let batch = q.next_batch(1);
+        // Ready zone non-empty: batch is the ready tile only, even at a
+        // generous limit — the ahead tile waits.
+        let batch = q.next_batch(8);
         assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].1.row, 39325);
         assert_eq!(batch[0].1.col, 60294);
 
-        // Limit 2: ready zone first, then the ahead tile.
-        let batch = q.next_batch(2);
-        assert_eq!(batch.len(), 2);
-        assert_eq!(batch[0].1.col, 60294);
-        assert_eq!(batch[1].1.col, 60358);
+        // Ready zone clear: the ahead tile is served.
+        q.remove(&batch[0].0, &batch[0].1);
+        let batch = q.next_batch(8);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].1.col, 60358);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1533,7 +1556,7 @@ mod tests {
             ) -> Result<Vec<u8>, String> {
                 *self.calls.lock().unwrap().entry(col).or_insert(0) += 1;
                 if col == 2 {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 }
                 let mut b = vec![0u8; 128];
                 b[0..4].copy_from_slice(b"DDS ");
@@ -1656,7 +1679,7 @@ mod tests {
                 _zoom: u32,
             ) -> Result<Vec<u8>, String> {
                 if col == 2 {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 }
                 let mut b = vec![0u8; 128];
                 b[0..4].copy_from_slice(b"DDS ");
